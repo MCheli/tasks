@@ -21,7 +21,7 @@ attrs==26.1.0
     # via
     #   jsonschema
     #   referencing
-authlib==1.9.9
+authlib==1.9.10
     # via -r requirements.in
 bcrypt==4.0.1
     # via
@@ -50,7 +50,7 @@ dnspython==2.9.2
     # via email-validator
 email-validator==2.3.0
     # via pydantic
-fastapi==0.163.2
+fastapi==0.165.0
     # via -r requirements.in
 greenlet==3.5.6
     # via sqlalchemy
@@ -115,14 +115,14 @@ pluggy==1.7.0
     #   pytest-cov
 pycparser==3.12
     # via cffi
-pydantic==2.14.3
+pydantic==2.14.4
     # via
     #   -r requirements.in
     #   fastapi
     #   mcp
     #   mcp-types
     #   pydantic-settings
-pydantic-core==2.50.4
+pydantic-core==2.50.5
     # via pydantic
 pydantic-settings==2.16.3
     # via -r requirements.in
@@ -159,7 +159,7 @@ rpds-py==2026.9.1
     # via
     #   jsonschema
     #   referencing
-ruff==0.17.5
+ruff==0.17.6
     # via -r requirements.in
 sqlalchemy==2.1.9
     # via

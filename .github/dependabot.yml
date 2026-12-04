@@ -32,6 +32,12 @@ updates:
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # passlib 1.8+ on PyPI is the libpass fork taking over the name: a rewrite, not a patch
+      # release of 1.7.4, so it can't ride along in the weekly minor/patch group. Moving to it
+      # (or off passlib) is a deliberate change of the password-hashing library, done by hand.
+      - dependency-name: passlib
+        versions: [">=1.8"]
 
   # Frontend build tooling (Vite, Vitest, ESLint) and the Playwright e2e suite; one grouped PR a week.
   - package-ecosystem: npm
