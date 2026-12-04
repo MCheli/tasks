@@ -11,6 +11,20 @@
 
   --font-sans:
     -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, system-ui, sans-serif;
+
+  /*
+    v3's line heights. v4 makes them unitless ratios (text-sm: calc(1.25 / 0.875)), so a
+    child with an arbitrary size (text-[11px] meta lines, count badges) inherits a smaller
+    line height than it did and rows shrink. Absolute values keep the v3 layout.
+  */
+  --text-xs--line-height: 1rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base--line-height: 1.5rem;
+  --text-lg--line-height: 1.75rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl--line-height: 2rem;
+  --text-3xl--line-height: 2.25rem;
+  --text-4xl--line-height: 2.5rem;
 }
 
 /* touch:… applies on touch screens (phones, tablets), whatever their width. */

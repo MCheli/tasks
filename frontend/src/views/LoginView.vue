@@ -86,10 +86,10 @@ function googleLogin() {
 
       <div class="relative z-10 flex-1 flex flex-col justify-center gap-8 lg:gap-10 mt-6 sm:mt-8 lg:mt-12 max-w-2xl">
         <div>
-          <h1 class="text-[1.75rem] sm:text-4xl lg:text-[2.75rem] font-semibold leading-[1.12] tracking-tight text-balance">
+          <h1 class="text-[1.75rem] sm:text-4xl lg:text-[2.75rem] font-semibold leading-[1.12] sm:leading-10 tracking-tight text-balance">
             Plan in cycles. Carry forward what matters. Let go of the rest.
           </h1>
-          <p class="mt-3 sm:mt-4 text-[15px] sm:text-lg text-indigo-100/80 max-w-xl leading-relaxed">
+          <p class="mt-3 sm:mt-4 text-[15px] sm:text-lg text-indigo-100/80 max-w-xl leading-relaxed sm:leading-7">
             A self-hosted todo app with separate Personal and Professional lists. Each cycle ends
             with a quick triage, every task keeps its history, and API keys let your own scripts in.
           </p>
