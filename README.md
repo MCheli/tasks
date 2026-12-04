@@ -48,7 +48,7 @@ The Tallied repo at `~/repos/tallied/` is a structural reference for FastAPI + P
 ## Deferred / Out of Scope (v1)
 
 - Downstream integrations (Jira, Home Assistant to-do lists, AI task enrichment, iMessage, Telegram) — will be designed separately once core is deployed.
-- Task sharing / multi-user collaboration — all data is user-scoped; no sharing.
+- Task sharing / collaboration — the app is multi-user (any verified Google account can sign in and gets its own empty lists), but all data is user-scoped and nothing is shared between users.
 - Native mobile app — web is styled mobile-first and that is sufficient.
 - Notifications / reminders — out of scope.
 

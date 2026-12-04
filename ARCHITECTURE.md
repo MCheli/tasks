@@ -234,7 +234,7 @@ See `.env.example` for the full list. All config flows through `app/config.py` v
 
 ## Out of Scope
 
-- No Redis. No Celery. No message queue. This is a single-user todo app.
+- No Redis. No Celery. No message queue. This is a small multi-user todo app: anyone with a verified Google account can sign in and gets their own empty lists. Every row carries `user_id`, every query filters on it, and nothing is shared between users (`backend/tests/api/test_isolation.py` checks every route and MCP tool).
 - No background jobs. Everything is synchronous request/response.
 - No file uploads. Task notes are text only.
 - No offline mode / PWA service worker in v1 (possible future).

@@ -75,7 +75,7 @@ Format:
 ## 2026-04-19 — Cross-user isolation tests
 **Decision:** Tests insert a second user (`bob@test.local`) directly via DB fixture. No public signup endpoint exists; this is the only way to create a second user.
 **Rationale:** Mark wants Google SSO as the only signup path for real users. Test user (1st) is seeded from env vars. Test isolation requires a 2nd user inserted at the DB layer in the test fixture.
-**Conflicts with:** none.
+**Conflicts with:** none. (See 2026-12-04: sign-up is open, so isolation is now covered route by route.)
 
 ## 2026-10-31 — Public demo is a second deployment
 **Decision:** The demo (tasks-demo.markcheli.com) is the same image with `TASKS_DEMO_MODE=true` on its own database, not a path or a tenant in the real one. Writes are refused by middleware, by READ ONLY transactions, and startup refuses real users or Google/password secrets.
@@ -156,3 +156,8 @@ Format:
 **Decision:** The connector's authorization leg sends the browser to Google with the Tasks app's own client id and the already-registered redirect URI `/api/auth/google/callback`, carrying a state the app signed; the callback recognises that state and finishes the connector flow, otherwise it is the normal login.
 **Rationale:** No new redirect URI in Google Cloud Console and no dependency on homelab-mcp's client. The email allowlist (`TASKS_MCP_ALLOWED_EMAILS`) is fed from `HOMELAB_MCP_ALLOWED_EMAILS`, and the account must already be a user: the connector never creates users.
 **Conflicts with:** none.
+
+## 2026-12-04 — Sign-up stays open; isolation is tested per route
+**Decision:** Any verified Google account may sign in and gets its own empty account (`/api/auth/google/callback` creates the user). The app is multi-user with strict per-user isolation and no sharing. `backend/tests/api/test_isolation.py` gives a second user every REST route (session cookie and API key) and every MCP tool against the first user's lists, tasks, cycles, notes and API keys, and fails when a new route isn't classified there.
+**Rationale:** Mark is fine with other people using it as long as they can't see or touch his data. The MCP connector acts for the user its bearer token belongs to (an OAuth token issued at sign-in, or that user's own API key); `TASKS_MCP_ALLOWED_EMAILS` only limits who may sign the connector in through Google.
+**Conflicts with:** 2026-04-19 "Cross-user isolation tests" said no second real user would exist; this replaces that assumption.
