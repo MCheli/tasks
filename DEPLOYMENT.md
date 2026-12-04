@@ -4,7 +4,7 @@ This is the only doc the deployment agent needs. Everything required to run the 
 
 ## What this app is
 
-Self-hosted, single-user (for now) cycle-based todo application. FastAPI backend + Vue 3 frontend, packaged into one Docker image. State lives in an external PostgreSQL 15+ database.
+Self-hosted, multi-user cycle-based todo application: any verified Google account can sign in and gets its own lists, isolated per user (no sharing). FastAPI backend + Vue 3 frontend, packaged into one Docker image. State lives in an external PostgreSQL 15+ database.
 
 ## Target environment
 
@@ -250,7 +250,7 @@ If a rollback would require a schema downgrade, run Alembic manually first. (App
 ## Known quirks / operational notes
 
 - The image runs migrations on every start. If two replicas start simultaneously, alembic's transactional DDL serializes — safe but noisy in logs.
-- The cycle uniqueness constraint (one active cycle per user+category) is enforced as a partial unique index. This is correct but means parallel cycle-create requests for the same user+category would fail one of them — not a real concern for a single-user app.
+- The cycle uniqueness constraint (one active cycle per user+category) is enforced as a partial unique index. This is correct but means parallel cycle-create requests for the same user+category would fail one of them — not a real concern, since each user only races with their own clients.
 - The container expects the DB to be reachable within 60 seconds of startup. Past that, the entrypoint exits non-zero and the orchestrator restarts.
 - **Login UI behavior is reactive:** when both `TASKS_GOOGLE_CLIENT_ID` and `TASKS_GOOGLE_CLIENT_SECRET` are set, the login page shows ONLY a "Continue with Google" button and the password form is hidden. If those vars are missing, the page falls back to the email/password form and the Google routes return `503`. Restarting the container after toggling the env is required for the change to take effect.
 - **Two cookies are set:** `session` (httpOnly JWT — the actual auth state) and `tasks_oauth_state` (Authlib's signed cookie for CSRF state during the Google round-trip; emptied after callback). Both use SameSite=Lax. NGINX must forward Set-Cookie verbatim (default behavior — no special config needed).

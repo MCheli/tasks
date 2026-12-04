@@ -10,57 +10,15 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 import pytest_asyncio
 
-from app.mcp import db as mcp_db
-from app.mcp import mount, oauth
+from app.mcp import oauth
+
+# mcp_transport and mcp_client live in tests/api/conftest.py (shared with test_isolation.py).
 
 MCP_HEADERS = {
     "Accept": "application/json, text/event-stream",
     "Content-Type": "application/json",
 }
 CLAUDE_CALLBACK = "https://claude.ai/api/mcp/auth_callback"
-
-
-class _Shared:
-    """`async with mcp_db.session() as db` handing out the test transaction's session."""
-
-    def __init__(self, db):
-        self._db = db
-
-    async def __aenter__(self):
-        return self._db
-
-    async def __aexit__(self, *_exc):
-        return False
-
-
-@pytest_asyncio.fixture(scope="session", loop_scope="session")
-async def mcp_transport():
-    """The streamable HTTP session manager runs once for the whole test session (it can't be
-    restarted), as the app lifespan would do in production.
-
-    anyio task groups must be entered and exited in the same task, and pytest-asyncio runs
-    fixture setup and teardown in different ones, so the lifespan lives in its own task.
-    """
-    import asyncio
-
-    started, stop = asyncio.Event(), asyncio.Event()
-
-    async def _run():
-        async with mount.lifespan():
-            started.set()
-            await stop.wait()
-
-    runner = asyncio.create_task(_run())
-    await started.wait()
-    yield
-    stop.set()
-    await runner
-
-
-@pytest_asyncio.fixture(loop_scope="session")
-async def mcp_client(client, db, mcp_transport, monkeypatch):
-    monkeypatch.setattr(mcp_db, "session", lambda: _Shared(db))
-    return client
 
 
 @pytest_asyncio.fixture(loop_scope="session")
