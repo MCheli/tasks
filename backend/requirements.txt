@@ -65,7 +65,7 @@ httpcore2==2.16.2
     # via httpx2
 httptools==0.9.0
     # via uvicorn
-httpx==0.28.1
+httpx==0.29.0
     # via -r requirements.in
 httpx2==2.16.2
     # via mcp
@@ -169,6 +169,7 @@ sse-starlette==3.7.1
     # via mcp
 starlette==1.10.0
     # via
+    #   -r requirements.in
     #   fastapi
     #   mcp
     #   sse-starlette
@@ -199,7 +200,7 @@ typing-inspection==0.4.4
     #   mcp
     #   pydantic
     #   pydantic-settings
-uvicorn==0.54.0
+uvicorn==0.55.0
     # via
     #   -r requirements.in
     #   mcp

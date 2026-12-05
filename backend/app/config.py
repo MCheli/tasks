@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -25,6 +26,8 @@ def _find_env_file() -> tuple[str, ...]:
             break
     return tuple(candidates)
 
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 # Defaults that are public in this repo. Production must override them.
 DEV_JWT_SECRET = "dev-only-not-secret-change-me"
@@ -158,6 +161,13 @@ def check_production_settings(s: Settings) -> tuple[list[str], list[str]]:
     warnings = []
     if not s.COOKIE_SECURE:
         warnings.append("TASKS_COOKIE_SECURE is false; session cookies can travel over plain HTTP.")
+    local = [o for o in s.allowed_origins_list if urlsplit(o).hostname in _LOOPBACK_HOSTS]
+    if local:
+        warnings.append(
+            "TASKS_ALLOWED_ORIGINS allows localhost origins with credentials: "
+            + ", ".join(local)
+            + ". Production should list only the public URL."
+        )
     return errors, warnings
 
 
