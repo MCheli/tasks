@@ -16,6 +16,7 @@ def _settings(**overrides) -> Settings:
         "API_KEY_PEPPER": "b" * 64,
         "COOKIE_SECURE": True,
         "DATABASE_URL": "postgresql+asyncpg://cycle_todo:s3cret-db-pw@db:5432/cycle_todo",
+        "ALLOWED_ORIGINS": "https://tasks.example.com",
     }
     values.update(overrides)
     return Settings(**values)
@@ -62,6 +63,26 @@ def test_insecure_cookie_is_only_a_warning():
     errors, warnings = check_production_settings(_settings(COOKIE_SECURE=False))
     assert errors == []
     assert len(warnings) == 1 and "TASKS_COOKIE_SECURE" in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "origins",
+    [
+        "http://localhost:5173,http://localhost:8000",  # the development default
+        "https://tasks.example.com, http://127.0.0.1:8000",
+    ],
+)
+def test_localhost_cors_origin_is_a_warning(origins):
+    errors, warnings = check_production_settings(_settings(ALLOWED_ORIGINS=origins))
+    assert errors == []
+    assert len(warnings) == 1 and "TASKS_ALLOWED_ORIGINS" in warnings[0]
+
+
+def test_public_cors_origin_is_fine():
+    assert check_production_settings(_settings(ALLOWED_ORIGINS="https://tasks.example.com")) == (
+        [],
+        [],
+    )
 
 
 async def test_startup_fails_closed(monkeypatch):

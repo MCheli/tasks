@@ -206,6 +206,10 @@ async def complete_google_sign_in(
     user = await db.scalar(select(User).where(User.google_sub == sub))
     if user is None:
         user = await db.scalar(select(User).where(User.email == email))
+        if user is not None and user.google_sub and user.google_sub != sub:
+            # The address is taken by a user linked to a different Google account; a second
+            # Google account that ends up with the same address must not act as them.
+            return denied("email belongs to a user linked to another Google account")
     if user is None:
         return denied("allowlisted account is not a user of the app")
 
@@ -340,6 +344,14 @@ class TasksOAuthProvider:
             row = await db.get(OAuthTokenRow, hash_token(refresh_token.token))
             if row is None or row.revoked_at is not None:
                 raise TokenError("invalid_grant", "refresh token is no longer valid")
+            # The allowlist is re-checked on every refresh, so taking an address off
+            # TASKS_MCP_ALLOWED_EMAILS cuts off connectors it already signed in.
+            user = await db.get(User, row.user_id)
+            if user is None or user.email.lower() not in settings.mcp_allowed_emails:
+                await self._revoke_pair(db, row.pair_id)
+                await db.commit()
+                logger.warning("MCP connector refresh refused for client %s", client.client_id)
+                raise TokenError("invalid_grant", "account no longer allowed to use the connector")
             await self._revoke_pair(db, row.pair_id)  # rotation: the old pair dies
             tokens = await self._issue(db, client.client_id, row.user_id, scopes, row.resource)
             await db.commit()

@@ -237,6 +237,40 @@ async def test_tool_errors_are_reported_not_raised(mcp_client, api_key):
     assert "not found" in result["content"][0]["text"].lower()
 
 
+async def _tool_error(client, token: str, name: str, arguments: dict) -> str:
+    result = await _call(client, token, "tools/call", {"name": name, "arguments": arguments})
+    assert result.get("isError") is True, result
+    return result["content"][0]["text"]
+
+
+async def test_tools_apply_the_api_field_limits(mcp_client, api_key):
+    """The REST schema's caps (notes 20k, title 500, ...) hold for tool arguments too."""
+    from app.schemas.task import NOTES_MAX_LENGTH
+
+    base = {"title": "Capped", "list": "personal"}
+    created = await _tool(mcp_client, api_key, "create_task", base)
+    too_long = "x" * (NOTES_MAX_LENGTH + 1)
+    cases = [
+        ("add_note", {"body": too_long}, str(NOTES_MAX_LENGTH)),
+        ("update_task", {"notes": too_long}, "notes"),
+        ("update_task", {"title": "t" * 501}, "title"),
+        ("update_task", {"title": " "}, "title"),
+        ("complete_task", {"note": too_long}, str(NOTES_MAX_LENGTH)),
+    ]
+    for name, extra, expected in cases:
+        text = await _tool_error(mcp_client, api_key, name, {"task": created["id"], **extra})
+        assert expected in text, (name, text)
+    create = {**base, "notes": too_long}
+    assert "notes" in await _tool_error(mcp_client, api_key, "create_task", create)
+
+    # Within the limits everything still works, and the refused updates changed nothing.
+    within = {"task": created["id"], "notes": "x" * NOTES_MAX_LENGTH}
+    ok = await _tool(mcp_client, api_key, "update_task", within)
+    assert len(ok["notes"]) == NOTES_MAX_LENGTH
+    fetched = await _tool(mcp_client, api_key, "get_task", {"task": created["id"]})
+    assert fetched["title"] == "Capped"
+
+
 async def test_api_key_only_sees_its_own_users_tasks(mcp_client, api_key, client, other_user):
     await client.post("/api/auth/login", json={"email": other_user.email, "password": "secret"})
     r = await client.post(
@@ -451,6 +485,86 @@ async def test_full_oauth_flow_then_tools(mcp_client, test_user, google_env, mon
         headers={**MCP_HEADERS, "Authorization": f"Bearer {fresh['access_token']}"},
     )
     assert revoked.status_code == 401
+
+
+async def _sign_in_and_get_tokens(mcp_client, test_user, monkeypatch, sub: str = "google-sub-1"):
+    reg = await _register(mcp_client)
+    verifier, challenge = _pkce()
+    state = await _authorize(mcp_client, reg, challenge)
+    _fake_google(monkeypatch, {"sub": sub, "email": test_user.email, "email_verified": True})
+    back = await _google_callback(mcp_client, state)
+    assert "code" in back, back
+    r = await mcp_client.post(
+        "/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": back["code"],
+            "redirect_uri": CLAUDE_CALLBACK,
+            "client_id": reg["client_id"],
+            "client_secret": reg["client_secret"],
+            "code_verifier": verifier,
+        },
+    )
+    assert r.status_code == 200, r.text
+    return reg, r.json()
+
+
+async def _refresh(mcp_client, reg: dict, tokens: dict):
+    return await mcp_client.post(
+        "/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": tokens["refresh_token"],
+            "client_id": reg["client_id"],
+            "client_secret": reg["client_secret"],
+        },
+    )
+
+
+async def test_refresh_is_refused_once_the_email_leaves_the_allowlist(
+    mcp_client, test_user, google_env, monkeypatch
+):
+    from app.config import settings
+
+    reg, tokens = await _sign_in_and_get_tokens(mcp_client, test_user, monkeypatch)
+    ok = await _refresh(mcp_client, reg, tokens)
+    assert ok.status_code == 200, ok.text
+    tokens = ok.json()
+
+    monkeypatch.setattr(settings, "MCP_ALLOWED_EMAILS", "someone-else@example.com")
+    refused = await _refresh(mcp_client, reg, tokens)
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["error"] == "invalid_grant"
+    # The refused pair is revoked outright, not left for a later retry.
+    again = await _refresh(mcp_client, reg, tokens)
+    assert again.status_code == 400
+    denied = await mcp_client.post(
+        "/mcp",
+        json=_rpc("tools/list"),
+        headers={**MCP_HEADERS, "Authorization": f"Bearer {tokens['access_token']}"},
+    )
+    assert denied.status_code == 401
+
+
+async def test_another_google_account_with_the_same_email_cannot_act_as_a_linked_user(
+    mcp_client, test_user, google_env, monkeypatch, db
+):
+    test_user.google_sub = "google-sub-1"
+    await db.flush()
+
+    reg = await _register(mcp_client)
+    _verifier, challenge = _pkce()
+    state = await _authorize(mcp_client, reg, challenge)
+    _fake_google(
+        monkeypatch, {"sub": "google-sub-2", "email": test_user.email, "email_verified": True}
+    )
+    back = await _google_callback(mcp_client, state)
+    assert back["error"] == "access_denied"
+    assert "code" not in back
+
+    # The linked account itself still gets in.
+    _reg, tokens = await _sign_in_and_get_tokens(mcp_client, test_user, monkeypatch, "google-sub-1")
+    await _call(mcp_client, tokens["access_token"], "tools/list")
 
 
 async def test_wrong_pkce_verifier_is_refused(mcp_client, test_user, google_env, monkeypatch):
