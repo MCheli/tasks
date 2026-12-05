@@ -191,6 +191,11 @@ async def google_callback(
     user = await db.scalar(select(User).where(User.google_sub == sub))
     if not user:
         user = await db.scalar(select(User).where(User.email == email))
+        if user is not None and user.google_sub and user.google_sub != sub:
+            # The account is already linked to a different Google identity. A second Google
+            # account that ends up with the same address must not sign in as that user.
+            logger.warning("Google sign-in refused: email already linked to another Google account")
+            return _sign_in_failed("google")
 
     if user is None:
         user = User(

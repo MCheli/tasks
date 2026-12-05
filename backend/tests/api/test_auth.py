@@ -159,6 +159,53 @@ async def test_google_callback_refuses_unverified_email(client, test_user, monke
     assert test_user.google_sub is None
 
 
+async def test_google_callback_refuses_a_second_google_account_with_the_same_email(
+    client, test_user, db, monkeypatch
+):
+    """Once a user is linked to a Google account, only that account signs in as them."""
+    from types import SimpleNamespace
+
+    from app.routers import auth as auth_router
+
+    test_user.google_sub = "g-original"
+    await db.flush()
+    info = {"sub": "g-other", "email": test_user.email, "email_verified": True}
+
+    async def _token(_request):
+        return {"userinfo": info}
+
+    fake = SimpleNamespace(google=SimpleNamespace(authorize_access_token=_token))
+    monkeypatch.setattr(auth_router, "oauth_client", lambda: fake)
+    resp = await client.get("/api/auth/google/callback", follow_redirects=False)
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/login?error=google"
+    assert "session" not in resp.cookies
+    await db.refresh(test_user)
+    assert test_user.google_sub == "g-original"
+
+
+async def test_google_callback_links_an_unlinked_user_by_verified_email(
+    client, test_user, db, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from app.routers import auth as auth_router
+
+    info = {"sub": "g-new", "email": test_user.email, "email_verified": True}
+
+    async def _token(_request):
+        return {"userinfo": info}
+
+    fake = SimpleNamespace(google=SimpleNamespace(authorize_access_token=_token))
+    monkeypatch.setattr(auth_router, "oauth_client", lambda: fake)
+    resp = await client.get("/api/auth/google/callback", follow_redirects=False)
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/"
+    assert "session" in resp.cookies
+    await db.refresh(test_user)
+    assert test_user.google_sub == "g-new"
+
+
 # ---------------------------------------------------------------------------
 # Google callback: never a JSON dead end (iPhone Home Screen web app has no back button).
 

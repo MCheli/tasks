@@ -18,13 +18,14 @@ from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, Re
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.mcp import db as mcp_db
 from app.mcp.oauth import SCOPE, TasksAccessToken, provider, resource_url
 from app.models.user import User
-from app.schemas.task import TaskCreate, TaskOut, TaskUpdate
+from app.schemas.task import NOTES_MAX_LENGTH, TaskCreate, TaskOut, TaskUpdate
 from app.services import task_service
 from app.services.task_serializer import to_task_out_many
 
@@ -171,6 +172,24 @@ def _http_to_tool(exc: HTTPException) -> ToolError:
     return ToolError(str(exc.detail))
 
 
+def _invalid(exc: ValidationError) -> ToolError:
+    """The REST API's field limits (title, notes, source, link) apply to tool arguments too."""
+    problems = []
+    for err in exc.errors():
+        field = ".".join(str(p) for p in err["loc"]) or "argument"
+        problems.append(f"{field}: {err['msg']}")
+    return ToolError("Invalid arguments: " + "; ".join(problems))
+
+
+def _note_body(body: str) -> str:
+    body = body.strip()
+    if not body:
+        raise ToolError("body is empty")
+    if len(body) > NOTES_MAX_LENGTH:
+        raise ToolError(f"body is longer than {NOTES_MAX_LENGTH} characters")
+    return body
+
+
 def _map_status(status: str | None, owner: str) -> TaskUpdate:
     """Translate the caller's status word into the app's fields."""
     upd = TaskUpdate()
@@ -276,15 +295,18 @@ async def create_task(
     items. The app has no due dates.
     """
     tok = current_token()
-    payload = TaskCreate(
-        category=list,
-        title=title.strip(),
-        notes=notes,
-        owner=owner,
-        source=(source or tok.label) if owner == "agent" else source,
-        link=link,
-        agent_status=status if owner == "agent" else None,
-    )
+    try:
+        payload = TaskCreate(
+            category=list,
+            title=title.strip(),
+            notes=notes,
+            owner=owner,
+            source=(source or tok.label) if owner == "agent" else source,
+            link=link,
+            agent_status=status if owner == "agent" else None,
+        )
+    except ValidationError as exc:
+        raise _invalid(exc) from exc
     async with mcp_db.session() as db:
         user = await _user(db, tok)
         try:
@@ -316,11 +338,22 @@ async def update_task(
         user = await _user(db, tok)
         try:
             row = await _resolve(db, user, task)
-            upd = _map_status(status, row.owner)
-            upd.title = title.strip() if title else None
-            upd.source = source
-            upd.link = link
-            upd.notes = notes
+            given = {
+                "title": title.strip() if title else None,
+                "source": source,
+                "link": link,
+                "notes": notes,
+            }
+            # Rebuild through the schema: assigning attributes would skip its length limits.
+            try:
+                upd = TaskUpdate.model_validate(
+                    {
+                        **_map_status(status, row.owner).model_dump(exclude_none=True),
+                        **{k: v for k, v in given.items() if v is not None},
+                    }
+                )
+            except ValidationError as exc:
+                raise _invalid(exc) from exc
             out = await task_service.update_task(db, user, row.id, upd)
         except HTTPException as exc:
             raise _http_to_tool(exc) from exc
@@ -341,7 +374,7 @@ async def _complete_or_reopen(task: str, note: str | None, reopen: bool) -> dict
                 upd = TaskUpdate(status="open" if reopen else "completed")
             out = await task_service.update_task(db, user, row.id, upd)
             if note and note.strip():
-                _, out = await task_service.add_note(db, user, row.id, note.strip(), tok.label)
+                _, out = await task_service.add_note(db, user, row.id, _note_body(note), tok.label)
         except HTTPException as exc:
             raise _http_to_tool(exc) from exc
         await db.commit()
@@ -369,15 +402,12 @@ async def add_note(task: str, body: str, author: str | None = None) -> dict[str,
     the connector's name; pass the routine, thread or session name when you have one. Returns
     the task with its full notes log."""
     tok = current_token()
-    if not body.strip():
-        raise ToolError("body is empty")
+    body = _note_body(body)
     async with mcp_db.session() as db:
         user = await _user(db, tok)
         try:
             row = await _resolve(db, user, task)
-            _, out = await task_service.add_note(
-                db, user, row.id, body.strip(), author or tok.label
-            )
+            _, out = await task_service.add_note(db, user, row.id, body, author or tok.label)
             notes_log = await task_service.list_notes(db, user, row.persistent_task_id)
         except HTTPException as exc:
             raise _http_to_tool(exc) from exc

@@ -159,19 +159,28 @@ _mcp_mount.install(app)
 STATIC_DIR = Path(os.environ.get("TASKS_STATIC_DIR", "/app/static"))
 
 
-def static_file(static_dir: Path, full_path: str) -> Path | None:
-    """Return the file under static_dir that full_path names, or None.
+def static_index(static_dir: Path) -> dict[str, Path]:
+    """Map each file under static_dir (as a URL path like "icons/a.png") to its real location.
 
-    The path arrives percent-decoded, so "..%2f" must not be allowed to escape the directory.
+    Built once at startup: the request path is then only ever a lookup key, never part of a
+    filesystem path, so no percent-decoded "..", absolute path or NUL byte can reach the disk.
+    A symlink that leads outside static_dir is left out; the image has none, a dev checkout may.
     """
     root = static_dir.resolve()
-    try:
-        candidate = (root / full_path).resolve()
-    except (OSError, ValueError):  # e.g. an embedded NUL byte
-        return None
-    if candidate.is_relative_to(root) and candidate.is_file():
-        return candidate
-    return None
+    files: dict[str, Path] = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        target = path.resolve()
+        if not target.is_relative_to(root):
+            continue
+        files[path.relative_to(root).as_posix()] = target
+    return files
+
+
+def static_file(static_dir: Path, full_path: str) -> Path | None:
+    """Return the file under static_dir that full_path names, or None (test seam)."""
+    return static_index(static_dir).get(full_path)
 
 
 if STATIC_DIR.exists() and (STATIC_DIR / "index.html").exists():
@@ -179,14 +188,17 @@ if STATIC_DIR.exists() and (STATIC_DIR / "index.html").exists():
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
 
+    STATIC_FILES = static_index(STATIC_DIR)
+
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa_fallback(full_path: str):
         # Don't intercept API paths (FastAPI handles those before this catch-all).
         if full_path.startswith("api/"):
             return JSONResponse(status_code=404, content={"detail": "Not found"})
-        # Serve a file directly if it exists in static (favicon, etc.), else index.html.
-        candidate = static_file(STATIC_DIR, full_path)
-        if candidate:
+        # Serve a file directly if it is one of the files that existed in static at startup
+        # (favicon, manifest, icons), else index.html.
+        candidate = STATIC_FILES.get(full_path)
+        if candidate is not None:
             return FileResponse(candidate)
         # Revalidate the page on every load so a Home Screen app picks up a new deploy
         # (the hashed /assets files it points to can stay cached).
