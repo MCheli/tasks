@@ -16,9 +16,8 @@ def test_serves_nested_file_by_url_path(tmp_path):
     static = tmp_path / "static"
     (static / "icons").mkdir(parents=True)
     (static / "icons" / "icon-192.png").write_bytes(b"png")
-    assert static_file(static, "icons/icon-192.png") == (
-        static / "icons" / "icon-192.png"
-    ).resolve()
+    expected = (static / "icons" / "icon-192.png").resolve()
+    assert static_file(static, "icons/icon-192.png") == expected
 
 
 def test_index_lists_only_files(tmp_path):
