@@ -113,7 +113,6 @@ async def test_demo_never_creates_a_cycle_from_a_get(client, db, demo):
 async def test_outside_demo_mode_nothing_changes(authed_client):
     res = await authed_client.post("/api/tasks", json={"category": "personal", "title": "x"})
     assert res.status_code == 201
-    assert "X-Robots-Tag" not in res.headers
     assert (await authed_client.post("/api/auth/demo")).status_code == 404
     cfg = (await authed_client.get("/api/auth/config")).json()
     assert cfg["demo_mode"] is False and cfg["demo_url"] is None

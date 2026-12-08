@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 
 from app.core import security
 from app.core.headers import CONTENT_SECURITY_POLICY, PERMISSIONS_POLICY
+
+FRONTEND = Path(__file__).resolve().parents[3] / "frontend"
 
 
 async def test_api_responses_carry_csp(client):
@@ -13,6 +16,21 @@ async def test_api_responses_carry_csp(client):
     assert resp.headers["content-security-policy"] == CONTENT_SECURITY_POLICY
     assert resp.headers["permissions-policy"] == PERMISSIONS_POLICY
     assert "frame-ancestors 'none'" in CONTENT_SECURITY_POLICY
+
+
+async def test_responses_are_kept_out_of_search_indexes(client):
+    # Not only in demo mode: the signed-in app is no more a site to index than the demo is.
+    resp = await client.get("/api/health")
+    assert resp.headers["x-robots-tag"] == "noindex, nofollow"
+
+
+def test_robots_txt_allows_crawling_and_page_says_noindex():
+    # Crawling stays allowed so search engines can see the noindex and drop what they have.
+    assert (FRONTEND / "public" / "robots.txt").read_text() == "User-agent: *\nDisallow:\n"
+    assert (
+        '<meta name="robots" content="noindex, nofollow" />'
+        in (FRONTEND / "index.html").read_text()
+    )
 
 
 def test_csp_allows_cloudflare_web_analytics():
