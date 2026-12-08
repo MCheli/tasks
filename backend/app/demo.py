@@ -49,16 +49,6 @@ class DemoReadOnlyMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-class NoIndexMiddleware(BaseHTTPMiddleware):
-    """The demo is linked from the owner's site but should not be indexed as if it were a product."""
-
-    async def dispatch(self, request: Request, call_next):
-        response = await call_next(request)
-        if settings.DEMO_MODE:
-            response.headers["X-Robots-Tag"] = "noindex, nofollow"
-        return response
-
-
 async def make_read_only(db: AsyncSession) -> None:
     """Start the session's transaction as READ ONLY. Must run before any other statement."""
     await db.execute(text("SET TRANSACTION READ ONLY"))

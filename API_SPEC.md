@@ -63,7 +63,7 @@ What the login page needs to know about this deployment. No auth.
 
 ### Demo mode
 
-In demo mode every `POST`/`PUT`/`PATCH`/`DELETE` except `POST /api/auth/demo` and `POST /api/auth/logout` answers `403 {"detail": "...", "demo": true}`, every response carries `X-Robots-Tag: noindex, nofollow`, and `GET /api/cycles/current` answers `503` rather than creating a missing cycle. See `backend/app/demo.py`.
+In demo mode every `POST`/`PUT`/`PATCH`/`DELETE` except `POST /api/auth/demo` and `POST /api/auth/logout` answers `403 {"detail": "...", "demo": true}` and `GET /api/cycles/current` answers `503` rather than creating a missing cycle. See `backend/app/demo.py`. (Every response, demo or not, carries `X-Robots-Tag: noindex, nofollow`; see `backend/app/core/headers.py`.)
 
 ### `GET /api/auth/google/login`
 *(Scaffolded, not yet wired to real Google credentials.)* Redirects to Google consent screen.

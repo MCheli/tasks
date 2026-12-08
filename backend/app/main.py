@@ -16,7 +16,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.config import check_production_settings, settings
 from app.core.headers import SecurityHeadersMiddleware
 from app.db.session import engine
-from app.demo import DemoReadOnlyMiddleware, NoIndexMiddleware
+from app.demo import DemoReadOnlyMiddleware
 from app.routers import health
 
 logger = logging.getLogger("tasks")
@@ -95,10 +95,9 @@ app.add_middleware(
 )
 
 
-# Public demo: refuse writes, keep it out of search engines. Both are no-ops unless
-# TASKS_DEMO_MODE is set (see app/demo.py).
+# Public demo: refuse writes. A no-op unless TASKS_DEMO_MODE is set (see app/demo.py).
 app.add_middleware(DemoReadOnlyMiddleware)
-app.add_middleware(NoIndexMiddleware)
+# Security headers, plus X-Robots-Tag noindex on every response (app and demo alike).
 app.add_middleware(SecurityHeadersMiddleware)
 
 
@@ -193,7 +192,8 @@ if STATIC_DIR.exists() and (STATIC_DIR / "index.html").exists():
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa_fallback(full_path: str):
         # Don't intercept API paths (FastAPI handles those before this catch-all).
-        if full_path.startswith("api/"):
+        # No sitemap: the app is kept out of search indexes, so don't answer with the SPA shell.
+        if full_path.startswith("api/") or full_path == "sitemap.xml":
             return JSONResponse(status_code=404, content={"detail": "Not found"})
         # Serve a file directly if it is one of the files that existed in static at startup
         # (favicon, manifest, icons), else index.html.
