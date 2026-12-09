@@ -181,6 +181,7 @@ onMounted(loadKeys)
         <div
           v-if="createdKey"
           class="mb-6 bg-green-50 border border-green-200 rounded-xl p-5"
+          data-unsaved
         >
           <div class="flex items-center justify-between mb-2">
             <h3 class="text-sm font-semibold text-green-800">

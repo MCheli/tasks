@@ -76,7 +76,11 @@ function cancel() {
 </script>
 
 <template>
-  <div class="min-h-dvh bg-gray-50">
+  <!-- data-unsaved: a reload for a new version would drop the choices made so far. -->
+  <div
+    class="min-h-dvh bg-gray-50"
+    data-unsaved
+  >
     <header class="sticky top-0 z-10 bg-white border-b border-gray-200">
       <div class="max-w-2xl mx-auto px-3 py-2 flex items-center justify-between gap-3">
         <button
