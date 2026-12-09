@@ -2,7 +2,30 @@
 
 from __future__ import annotations
 
-from app.main import static_file, static_index
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.main import HashedAssets, static_file, static_headers, static_index
+
+
+def test_page_and_manifest_revalidate_every_load():
+    assert static_headers("index.html") == {"Cache-Control": "no-cache"}
+    assert static_headers("manifest.webmanifest") == {"Cache-Control": "no-cache"}
+    assert static_headers("favicon.svg") == {}
+    assert static_headers("apple-touch-icon.png") == {}
+
+
+def test_hashed_assets_are_immutable_and_missing_ones_are_not(tmp_path):
+    (tmp_path / "index-abc123.js").write_text("1")
+    app = FastAPI()
+    app.mount("/assets", HashedAssets(directory=tmp_path), name="assets")
+    client = TestClient(app)
+    ok = client.get("/assets/index-abc123.js")
+    assert ok.status_code == 200
+    assert ok.headers["cache-control"] == "public, max-age=31536000, immutable"
+    missing = client.get("/assets/index-old.js")
+    assert missing.status_code == 404
+    assert "cache-control" not in missing.headers
 
 
 def test_serves_file_inside_static_dir(tmp_path):

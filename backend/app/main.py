@@ -182,10 +182,33 @@ def static_file(static_dir: Path, full_path: str) -> Path | None:
     return static_index(static_dir).get(full_path)
 
 
+# The page and the manifest revalidate on every load, so a Home Screen app picks up a new deploy;
+# the content-hashed /assets files they point to never change, so they can be cached for good.
+NO_CACHE = {"Cache-Control": "no-cache"}
+IMMUTABLE = "public, max-age=31536000, immutable"
+
+
+def static_headers(full_path: str) -> dict[str, str]:
+    """Cache-Control for a top-level static file: none for icons and the like."""
+    if full_path.endswith(".html") or full_path == "manifest.webmanifest":
+        return NO_CACHE
+    return {}
+
+
+class HashedAssets(StaticFiles):
+    """Vite's /assets output: every file name carries a content hash."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers["Cache-Control"] = IMMUTABLE
+        return response
+
+
 if STATIC_DIR.exists() and (STATIC_DIR / "index.html").exists():
     assets_dir = STATIC_DIR / "assets"
     if assets_dir.exists():
-        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+        app.mount("/assets", HashedAssets(directory=assets_dir), name="assets")
 
     STATIC_FILES = static_index(STATIC_DIR)
 
@@ -199,10 +222,8 @@ if STATIC_DIR.exists() and (STATIC_DIR / "index.html").exists():
         # (favicon, manifest, icons), else index.html.
         candidate = STATIC_FILES.get(full_path)
         if candidate is not None:
-            return FileResponse(candidate)
-        # Revalidate the page on every load so a Home Screen app picks up a new deploy
-        # (the hashed /assets files it points to can stay cached).
-        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+            return FileResponse(candidate, headers=static_headers(full_path))
+        return FileResponse(STATIC_DIR / "index.html", headers=NO_CACHE)
 
 else:
     logger.info("Static dir %s missing or empty; SPA not mounted (dev mode).", STATIC_DIR)
