@@ -2,7 +2,7 @@ name: Release
 
 # Called by CI (ci.yml) only after backend, frontend and docker pass on a push to main, a v* tag
 # or the weekly scheduled rebuild, so an image is never published from a red commit.
-# Watchtower deploys :latest to production.
+# Argo CD Image Updater rolls out each new :latest to production (Watchtower retired 2026-12-07).
 on:
   workflow_call:
     inputs:
