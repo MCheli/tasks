@@ -26,6 +26,7 @@ Self-hosted, multi-user cycle-based todo application: any verified Google accoun
 - **Healthcheck:** `GET /api/health` → `{"status":"ok"}` 200. Already wired into the image's `HEALTHCHECK` directive.
 - **Runs as:** non-root uid 1000 (user `app`). No special capabilities or volumes needed on the app container.
 - **Persistent state:** none on the app container. Everything is in Postgres.
+- **Build:** multi-stage `Dockerfile`. The frontend is built with pnpm (Node 24, `frontend/pnpm-lock.yaml`); the backend venv at `/opt/venv` comes from `backend/uv.lock` (`uv sync --frozen --no-dev` on the image's Python 3.11). The runtime stage has no Node, pnpm, uv, compiler or curl, and no test tools.
 
 ## Database
 

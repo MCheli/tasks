@@ -23,8 +23,8 @@ updates:
       actions:
         patterns: ["*"]
 
-  # requirements.txt is the pinned lockfile compiled from requirements.in; app libraries move only here.
-  - package-ecosystem: pip
+  # backend/uv.lock is the pinned lockfile (ranges in pyproject.toml); app libraries move only here.
+  - package-ecosystem: uv
     directories:
       - "/backend"
     schedule:
@@ -36,10 +36,12 @@ updates:
       # passlib 1.8+ on PyPI is the libpass fork taking over the name: a rewrite, not a patch
       # release of 1.7.4, so it can't ride along in the weekly minor/patch group. Moving to it
       # (or off passlib) is a deliberate change of the password-hashing library, done by hand.
+      # (pyproject.toml's [tool.uv] constraint-dependencies holds the same cap, and bcrypt's.)
       - dependency-name: passlib
         versions: [">=1.8"]
 
   # Frontend build tooling (Vite, Vitest, ESLint) and the Playwright e2e suite; one grouped PR a week.
+  # The npm ecosystem reads each directory's pnpm-lock.yaml.
   - package-ecosystem: npm
     directories:
       - "/frontend"

@@ -11,5 +11,9 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.42.0"
+  },
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24 <25"
   }
 }

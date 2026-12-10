@@ -32,44 +32,51 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.11'
-          cache: 'pip'
-          cache-dependency-path: backend/requirements.txt
+      # Same uv as the Dockerfile, from PyPI at a pinned version (this repo's Actions policy
+      # doesn't run astral-sh/setup-uv). uv fetches the Python in backend/.python-version
+      # (the image's 3.11.x).
+      - name: Install uv
+        run: pipx install uv==0.13.13
       - name: Install backend deps
-        run: |
-          cd backend
-          pip install -r requirements.txt
+        working-directory: backend
+        run: uv sync --frozen
       - name: Lint
+        working-directory: backend
         run: |
-          cd backend
-          ruff check .
-          black --check .
+          uv run ruff check .
+          uv run black --check .
+      # tasks-agent is stdlib-only and runs on other machines with their plain python3, so test
+      # it with the runner's system python3, not the backend venv.
       - name: Test scripts/tasks-agent
-        run: python -m unittest discover -s tests/scripts -v
+        run: python3 -m unittest discover -s tests/scripts -v
       - name: Run tests
+        working-directory: backend
         env:
           TASKS_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5433/cycle_todo_test
           TASKS_TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5433/cycle_todo_test
           TASKS_JWT_SECRET: ci-secret
-        run: |
-          cd backend
-          pytest --cov=app --cov-report=term-missing
+        run: uv run pytest --cov=app --cov-report=term-missing
 
   frontend:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Node from .nvmrc (the same 24.x as the Dockerfile's node base image). pnpm is installed
+      # the way the Dockerfile does it, at frontend/package.json's "packageManager" version
+      # (this repo's Actions policy doesn't run pnpm/action-setup).
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.23.0'
-          cache: 'npm'
-          cache-dependency-path: frontend/package-lock.json
-      - run: cd frontend && npm ci
-      - run: cd frontend && npm run lint
-      - run: cd frontend && npm test
-      - run: cd frontend && npm run build
+          node-version-file: .nvmrc
+      - name: Install pnpm
+        run: npm install -g "pnpm@$(node -p "require('./frontend/package.json').packageManager.split('@')[1]")" --no-audit --no-fund
+      - run: pnpm install --frozen-lockfile
+        working-directory: frontend
+      - run: pnpm lint
+        working-directory: frontend
+      - run: pnpm test
+        working-directory: frontend
+      - run: pnpm build
+        working-directory: frontend
 
   docker:
     runs-on: ubuntu-latest

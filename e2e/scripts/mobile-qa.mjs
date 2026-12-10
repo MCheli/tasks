@@ -2,7 +2,7 @@
 // browser (no backend or sign-in needed). Checks the things that make the app feel like a web
 // page on a phone and saves screenshots.
 //
-//   npx playwright install webkit   (once)
+//   pnpm exec playwright install webkit   (once)
 //   node scripts/mobile-qa.mjs [tag] [base-url] [--live]
 //   node scripts/mobile-qa.mjs after http://localhost:5174
 //
