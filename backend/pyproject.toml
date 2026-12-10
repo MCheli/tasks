@@ -42,7 +42,8 @@ dev = [
 [tool.uv]
 # The backend is an app run from this directory (`app` package), not an installable package.
 package = false
-# Caps that a dependency update must never lift, kept here as well as in the specifiers above:
+# Caps that a dependency update must never lift, kept here as well as in the specifiers above
+# (Dependabot rewrites both, so .github/dependabot.yml also ignores these versions):
 # - bcrypt 4.1+ removed the `__about__` attribute that passlib 1.7.x reads on import, which
 #   logs a confusing AttributeError on every login (passlib's last release was 2020).
 # - passlib 1.8+ on PyPI is the libpass fork taking over the name: a rewrite, not a patch
