@@ -39,7 +39,20 @@ Read in this order:
 - **Frontend:** Vue 3 (Composition API), Vite, Tailwind CSS, Pinia, Axios, Vue Router
 - **Packaging:** Single Docker container (backend serves built frontend static files)
 - **CI/CD:** GitHub Actions → GitHub Container Registry (GHCR)
-- **Testing:** pytest, pytest-asyncio, httpx, Playwright MCP (for Claude-driven E2E)
+- **Testing:** pytest, pytest-asyncio, httpx, Vitest, Playwright (standing e2e suite + Playwright MCP)
+- **Tooling:** uv for Python (`backend/pyproject.toml` + `uv.lock`, Python 3.11.x pinned in `backend/.python-version`), pnpm 10 for Node (`pnpm-lock.yaml` in `frontend/` and `e2e/`), Node 24 pinned in `.nvmrc`
+
+## Quick Start
+
+Needs [uv](https://docs.astral.sh/uv/), pnpm 10 (`corepack enable`), Node 24 and Docker.
+
+```bash
+make setup   # uv sync (backend/.venv with dev tools) + pnpm install (frontend, e2e)
+make test    # backend tests (starts the test Postgres on :5433) + frontend unit tests
+make dev     # dev Postgres, migrations, backend on :8001 with reload, Vite on :5173
+```
+
+Copy `.env.example` to `.env` first for `make dev`. Full command reference: `AGENT_INSTRUCTIONS.md` → Working with the Repo.
 
 ## Reference Repo
 

@@ -544,27 +544,19 @@ alembic revision --autogenerate -m "initial schema"
 alembic upgrade head
 ```
 
-## Dependencies: `backend/requirements.txt`
+## Dependencies: `backend/pyproject.toml` + `backend/uv.lock`
 
-```
-fastapi>=0.110
-uvicorn[standard]>=0.27
-sqlalchemy[asyncio]>=2.0
-asyncpg>=0.29
-alembic>=1.13
-pydantic>=2.5
-pydantic-settings>=2.1
-python-jose[cryptography]>=3.3
-passlib[bcrypt]>=1.7.4
-bcrypt>=4.1
-httpx>=0.25
+Runtime dependencies (with the ranges we accept) are `[project] dependencies` in
+`backend/pyproject.toml`; test and lint tools (pytest, pytest-asyncio, pytest-cov, ruff, black) are
+the `dev` dependency group. `backend/uv.lock` pins every version: CI and the Docker image install
+exactly that (`uv sync --frozen`; the image adds `--no-dev`, so no test tools in production).
+Caps that a dependency update must never lift (bcrypt 4.0.x for passlib 1.7.4, passlib below the
+1.8 libpass fork) are also in `[tool.uv] constraint-dependencies`.
 
-# Dev
-pytest>=7.4
-pytest-asyncio>=0.23
-pytest-cov>=4.1
-ruff>=0.1
-black>=24.1
+```bash
+cd backend
+uv add 'somepkg>=1.2,<2'            # runtime dependency; --dev for a test/lint tool
+uv lock --upgrade-package somepkg   # move one pin (Dependabot's weekly uv PR does the rest)
 ```
 
 Keep it minimal. Don't add packages unless required.

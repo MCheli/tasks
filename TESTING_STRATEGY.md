@@ -381,14 +381,17 @@ The exact values for the Claudius user are in Mark's Tallied `.env` — the agen
 
 Local:
 ```bash
+# Everything that runs in CI's backend + frontend jobs (starts the test DB on :5433)
+make test
+
 # Backend
 cd backend
-pytest                  # all
-pytest tests/unit       # just units
-pytest -k "transition"  # name match
+uv run pytest                  # all
+uv run pytest tests/unit       # just units
+uv run pytest -k "transition"  # name match
 
 # Frontend unit tests (Vitest: the demo lock directive)
-cd frontend && npm test
+cd frontend && pnpm test
 
 # Public demo: backend/tests/api/test_demo_mode.py enumerates every write route and proves
 # each is refused in demo mode except demo sign-in/sign-out; tests/unit/test_demo_seed.py runs
@@ -401,8 +404,8 @@ BASE=https://tasks.markcheli.com MODE=real OUT=/tmp/tour-real node scripts/demo-
 
 # E2E (requires app running at localhost:8000)
 cd e2e
-npx playwright install chromium  # first time only
-npm test
+pnpm exec playwright install chromium  # first time only
+pnpm test
 ```
 
 CI: see `.github/workflows/ci.yml` in `DEPLOYMENT.md`.

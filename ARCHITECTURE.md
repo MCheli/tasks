@@ -63,8 +63,9 @@ cycle-todo/
 │       ├── ci.yml
 │       └── release.yml
 ├── backend/
-│   ├── pyproject.toml
-│   ├── requirements.txt
+│   ├── pyproject.toml           (dependencies + dev group, ruff/black/pytest config)
+│   ├── uv.lock                  (exact pins; `uv sync --frozen` in CI and the image)
+│   ├── .python-version          (3.11.x, same as the Dockerfile's python base)
 │   ├── alembic.ini
 │   ├── alembic/
 │   │   ├── env.py
@@ -218,7 +219,7 @@ Tests for cross-user isolation are mandatory.
 
 ## Frontend Static Serving
 
-Production build: `npm run build` emits to `frontend/dist/`. The multi-stage Dockerfile copies `dist/` into `/app/static/` in the backend image. `main.py` mounts it:
+Production build: `pnpm build` emits to `frontend/dist/`. The multi-stage Dockerfile copies `dist/` into `/app/static/` in the backend image. `main.py` mounts it:
 
 ```python
 app.mount("/", StaticFiles(directory="static", html=True), name="static")
@@ -226,7 +227,7 @@ app.mount("/", StaticFiles(directory="static", html=True), name="static")
 
 Catch-all SPA routing: any GET to a non-`/api` path returns `index.html` so Vue Router can handle client-side routing.
 
-Dev mode: `npm run dev` runs Vite on port 5173, proxying `/api` to the FastAPI backend on port 8000.
+Dev mode: `pnpm dev` (or `make dev` for backend + frontend together) runs Vite on port 5173, proxying `/api` to the FastAPI backend on port 8001.
 
 ## Environment Variables
 

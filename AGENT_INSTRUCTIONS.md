@@ -21,7 +21,7 @@ Each phase should end with passing tests and a commit. Do not start phase N+1 un
 ### Phase 0 — Scaffolding
 - Initialize git repo if not already.
 - Create the project structure from `ARCHITECTURE.md`.
-- Set up `backend/requirements.txt`, `frontend/package.json`, `docker-compose.yml` for local dev, `Dockerfile` (multi-stage), `.env.example`, `.gitignore`.
+- Set up `backend/pyproject.toml` + `uv.lock`, `frontend/package.json`, `docker-compose.yml` for local dev, `Dockerfile` (multi-stage), `.env.example`, `.gitignore`.
 - Set up Alembic and create the initial empty migration.
 - Set up Vue 3 + Vite + Tailwind + Pinia + Vue Router scaffolding.
 - Set up pytest + conftest.py with a test database fixture.
@@ -142,7 +142,7 @@ You have Playwright MCP available. Use it to:
 
 - If a requirement in the docs is ambiguous, **make the simpler choice and document it in a `DECISIONS.md` log at the repo root**. Don't block.
 - If you discover a requirement conflict between two documents, `AGENT_INSTRUCTIONS.md` and `DATABASE_SCHEMA.md` win over everything else. Flag the conflict in `DECISIONS.md`.
-- If a dependency version is flaky, pin a known-good version in `requirements.txt` or `package.json` and note the reason.
+- If a dependency version is flaky, pin a known-good version in `backend/pyproject.toml` (then `uv lock`) or `package.json` (then `pnpm install`) and note the reason.
 
 ## What Mark Will Do (Not You)
 
@@ -161,20 +161,17 @@ The build is complete. This section is the operating manual for any future agent
 
 ### One-time setup
 
-```bash
-# Python 3.11 backend venv
-cd backend
-python3.11 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+Tooling: [uv](https://docs.astral.sh/uv/) for Python (it fetches the pinned 3.11.x from
+`backend/.python-version`), pnpm 10 for Node (`corepack enable`, or `npm i -g pnpm@10.34.9`;
+the exact version is `packageManager` in `frontend/package.json`), Node 24 from `.nvmrc`.
 
-# Frontend deps
-cd ../frontend
-npm install
+```bash
+# Backend venv (backend/.venv, incl. dev tools) + frontend and e2e deps, in one go
+make setup
+#   = cd backend && uv sync; cd frontend && pnpm install; cd e2e && pnpm install
 
 # Optional: Playwright browsers for the standing e2e suite
-cd ../e2e
-npm install
-npx playwright install --with-deps chromium
+cd e2e && pnpm install:browsers
 
 # Local .env at repo root (gitignored). Copy from .env.example and fill in:
 #   TASKS_JWT_SECRET — `openssl rand -hex 32`
@@ -187,14 +184,18 @@ npx playwright install --with-deps chromium
 # Spin up dev DB (port 5434) + test DB (port 5433). Both are gitignored data.
 docker compose up -d db db-test
 
+# Both at once: dev DB, migrations, backend on :8001 with reload, Vite on :5173
+make dev
+
+# Or one at a time:
 # Apply migrations to dev DB (also runs automatically inside the container)
-cd backend && .venv/bin/alembic upgrade head
+cd backend && uv run alembic upgrade head
 
 # Backend on http://127.0.0.1:8001 with hot-reload
-.venv/bin/uvicorn app.main:app --reload --port 8001
+uv run uvicorn app.main:app --reload --port 8001
 
 # Frontend on http://localhost:5173 (Vite proxies /api to :8001)
-cd ../frontend && npm run dev
+cd ../frontend && pnpm dev
 ```
 
 Login at http://localhost:5173 with the test-user credentials.
@@ -202,18 +203,31 @@ Login at http://localhost:5173 with the test-user credentials.
 ### Tests + lint
 
 ```bash
+make test                              # backend (tasks-agent + pytest, starts db-test) + frontend unit tests
+make lint                              # ruff + black --check + eslint
+
 # Backend
 cd backend
-.venv/bin/pytest                       # all tests
-.venv/bin/pytest -k transition         # name match
-.venv/bin/pytest --cov=app             # with coverage
-.venv/bin/ruff check . && .venv/bin/black --check .
-.venv/bin/ruff check --fix . && .venv/bin/black .   # auto-fix
+uv run pytest                          # all tests
+uv run pytest -k transition            # name match
+uv run pytest --cov=app                # with coverage
+uv run ruff check . && uv run black --check .
+uv run ruff check --fix . && uv run black .   # auto-fix
+
+# Dependencies: ranges in backend/pyproject.toml, exact pins in backend/uv.lock
+uv add 'somepkg>=1.2,<2'               # new runtime dependency (--dev for test/lint tools)
+uv lock --upgrade-package somepkg      # move one pin
+
+# tasks-agent (stdlib only, runs with any plain python3 — keep it off the venv)
+python3 -m unittest discover -s tests/scripts
+
+# Frontend
+cd frontend && pnpm lint && pnpm test && pnpm build
 
 # Standing E2E (needs backend + frontend running, OR a built container on 8000)
 cd e2e
-BASE_URL=http://localhost:5173 npm test     # against vite dev
-BASE_URL=http://localhost:8000 npm test     # against built container
+BASE_URL=http://localhost:5173 pnpm test     # against vite dev
+BASE_URL=http://localhost:8000 pnpm test     # against built container
 ```
 
 ### Migrations
@@ -221,11 +235,11 @@ BASE_URL=http://localhost:8000 npm test     # against built container
 ```bash
 cd backend
 # After editing models, generate a new migration:
-.venv/bin/alembic revision --autogenerate -m "add foo to bar"
+uv run alembic revision --autogenerate -m "add foo to bar"
 # Review the generated file under alembic/versions/, then apply:
-.venv/bin/alembic upgrade head
+uv run alembic upgrade head
 # Roll back one step:
-.venv/bin/alembic downgrade -1
+uv run alembic downgrade -1
 ```
 
 ### Docker
@@ -258,9 +272,9 @@ git push                               # push to origin/main → CI, then releas
 ```
 
 CI runs on every PR and push to main:
-- `backend` job — ruff, black, pytest with coverage
-- `frontend` job — npm ci, lint (warnings non-blocking), build
-- `docker` job — full multi-stage build (no push)
+- `backend` job — `uv sync --frozen`, ruff, black, tasks-agent unittest (system python3), pytest with coverage
+- `frontend` job — `pnpm install --frozen-lockfile`, lint (warnings non-blocking), vitest, build
+- `docker` job — full multi-stage build (no push) and a smoke test: migrate, healthy, no curl/gcc/cc
 
 Release workflow (`release.yml`, called by CI's `release` job) runs on push to main and on `v*` tags, only after all three CI jobs pass:
 - Builds and pushes `ghcr.io/mcheli/tasks` with `:latest`, `:{sha}`, and `:v{semver}` tags
