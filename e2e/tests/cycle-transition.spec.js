@@ -22,16 +22,16 @@ test('create three tasks then transition with mixed actions', async ({ page }) =
 
   // Default state is all-forward. Switch B to complete (one click) and
   // C to cancel (two clicks).
-  const titleB = page.getByText(`B-${stamp}`).first()
-  await titleB
-    .locator('xpath=ancestor::*[contains(@class,"flex")][1]//button[1]')
-    .first()
-    .click() // forward → complete
+  // Each row's action button (the nearest ancestor of the title that holds one).
+  const actionFor = (title) =>
+    page
+      .getByText(title)
+      .first()
+      .locator('xpath=ancestor::*[.//button][1]')
+      .getByRole('button', { name: /^Action for task/ })
+  await actionFor(`B-${stamp}`).click() // forward → complete
 
-  const titleC = page.getByText(`C-${stamp}`).first()
-  const btnC = titleC.locator(
-    'xpath=ancestor::*[contains(@class,"flex")][1]//button[1]'
-  ).first()
+  const btnC = actionFor(`C-${stamp}`)
   await btnC.click() // forward → complete
   await btnC.click() // complete → cancel
 

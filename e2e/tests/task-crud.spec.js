@@ -15,12 +15,12 @@ test('create a task and mark it complete', async ({ page }) => {
   await page.keyboard.press('Enter')
   await expect(page.getByText(title)).toBeVisible()
 
-  // Click the open-row checkbox (first matching aria-label).
+  // Click the checkbox in this task's row (the nearest ancestor of the title that holds one).
   await page
-    .locator(`text=${title}`)
+    .getByText(title)
     .first()
-    .locator('xpath=ancestor::*[contains(@class,"flex")][1]//button[@aria-label="Mark complete"]')
-    .first()
+    .locator('xpath=ancestor::*[.//button[@aria-label="Mark complete"]][1]')
+    .getByRole('button', { name: 'Mark complete' })
     .click()
 
   // Open the resolved-tasks toggle so we can see the count.

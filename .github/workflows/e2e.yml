@@ -1,0 +1,93 @@
+name: E2E
+
+# The standing Playwright suite (e2e/) in Chromium (desktop) and WebKit (the iPhone project),
+# against the production build served by the backend on :8000, as the image serves it, with a
+# throwaway Postgres and a test-only seeded user.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16.16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: tasks_e2e
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # Test-only values, nothing real. The fixture and the backend's seed read the same pair.
+      TASKS_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/tasks_e2e
+      TASKS_JWT_SECRET: ci-e2e-secret-at-least-32-characters-long
+      TASKS_TEST_USER_EMAIL: e2e@tasks.dev
+      TASKS_TEST_USER_PASSWORD: e2e-password-not-secret # gitleaks:allow test-only, CI throwaway DB
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # uv and pnpm installed as in ci.yml (this repo's Actions policy doesn't run
+      # astral-sh/setup-uv or pnpm/action-setup).
+      - name: Install uv
+        run: pipx install uv==0.13.13
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install pnpm
+        run: npm install -g "pnpm@$(node -p "require('./frontend/package.json').packageManager.split('@')[1]")" --no-audit --no-fund
+      - name: Install backend deps
+        working-directory: backend
+        run: uv sync --frozen
+      - name: Build the frontend
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Install Playwright and its browsers
+        working-directory: e2e
+        # The mobile project is an iPhone 14, which Playwright runs in WebKit.
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium webkit
+      - name: Start the app on :8000
+        working-directory: backend
+        env:
+          TASKS_STATIC_DIR: ${{ github.workspace }}/frontend/dist
+        run: |
+          uv run --frozen alembic upgrade head
+          nohup uv run --frozen uvicorn app.main:app --host 127.0.0.1 --port 8000 > "$RUNNER_TEMP/app.log" 2>&1 &
+          for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/api/health && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/app.log"; exit 1
+      - name: Run the e2e suite
+        working-directory: e2e
+        # The config retries twice in CI to capture a trace; a test that only passes on a retry
+        # still fails the job.
+        run: pnpm exec playwright test --fail-on-flaky-tests
+      - name: App log
+        if: failure()
+        run: cat "$RUNNER_TEMP/app.log"
+      - name: Upload the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            e2e/playwright-report/
+            e2e/test-results/
+          retention-days: 14
