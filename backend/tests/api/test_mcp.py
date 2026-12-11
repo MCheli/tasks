@@ -318,8 +318,8 @@ async def _register(client, auth_method: str = "client_secret_post") -> dict:
     return r.json()
 
 
-async def _authorize(client, reg: dict, challenge: str) -> str:
-    """Run /authorize; return the signed state we handed Google."""
+async def _start_authorize(client, reg: dict, challenge: str) -> str:
+    """Run /authorize; return the consent page URL (path + query) it sends the browser to."""
     r = await client.get(
         "/authorize",
         params={
@@ -335,6 +335,34 @@ async def _authorize(client, reg: dict, challenge: str) -> str:
         follow_redirects=False,
     )
     assert r.status_code == 302, r.text
+    consent = urlparse(r.headers["location"])
+    assert f"{consent.scheme}://{consent.netloc}" == "http://localhost:8000"
+    assert consent.path == "/authorize/consent"
+    return f"{consent.path}?{consent.query}"
+
+
+def _form_fields(html: str) -> dict:
+    import re
+
+    return dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', html))
+
+
+async def _consent(client, consent_url: str, decision: str = "approve"):
+    page = await client.get(consent_url)
+    assert page.status_code == 200, page.text
+    assert page.headers["cache-control"] == "no-store"
+    fields = _form_fields(page.text)
+    return page, await client.post(
+        "/authorize/consent", data={**fields, "decision": decision}, follow_redirects=False
+    )
+
+
+async def _authorize(client, reg: dict, challenge: str) -> str:
+    """Run /authorize and approve on the consent page; return the signed state for Google."""
+    consent_url = await _start_authorize(client, reg, challenge)
+    page, r = await _consent(client, consent_url)
+    assert "Claude" in page.text and "claude.ai" in page.text
+    assert r.status_code == 303, r.text
     google = urlparse(r.headers["location"])
     assert google.netloc == "accounts.google.com"
     q = parse_qs(google.query)
@@ -766,3 +794,180 @@ async def test_mcp_state_does_not_disturb_normal_google_login(client, monkeypatc
         "/api/auth/google/callback", params={"state": "random", "code": "c"}, follow_redirects=False
     )
     assert r.headers["location"] == "/login?error=google"
+
+
+# ---------------------------------------------------------------------------
+# Consent page, browser binding, refresh-token reuse, registration limits
+
+
+async def test_consent_page_names_the_client_and_escapes_it(mcp_client, google_env):
+    r = await mcp_client.post(
+        "/register",
+        json={
+            "client_name": "<script>x</script>Evil",
+            "redirect_uris": [CLAUDE_CALLBACK],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+        },
+    )
+    reg = r.json()
+    _verifier, challenge = _pkce()
+    page = await mcp_client.get(await _start_authorize(mcp_client, reg, challenge))
+    assert page.status_code == 200
+    assert "<script>" not in page.text
+    assert "&lt;script&gt;x&lt;/script&gt;Evil" in page.text
+    assert "claude.ai" in page.text
+    assert "tasks_mcp_authz" in page.headers["set-cookie"].lower()
+    assert "httponly" in page.headers["set-cookie"].lower()
+    assert "samesite=lax" in page.headers["set-cookie"].lower()
+
+
+async def test_consent_page_shows_who_is_signed_in(
+    authed_client, mcp_client, test_user, google_env
+):
+    reg = await _register(mcp_client)
+    _verifier, challenge = _pkce()
+    page = await mcp_client.get(await _start_authorize(mcp_client, reg, challenge))
+    assert f"Signed in to Tasks as {test_user.email}" in page.text
+
+
+async def test_deny_sends_access_denied_to_the_client(mcp_client, google_env):
+    reg = await _register(mcp_client)
+    _verifier, challenge = _pkce()
+    _page, r = await _consent(
+        mcp_client, await _start_authorize(mcp_client, reg, challenge), decision="deny"
+    )
+    assert r.status_code == 303
+    target = urlparse(r.headers["location"])
+    assert f"{target.scheme}://{target.netloc}{target.path}" == CLAUDE_CALLBACK
+    q = parse_qs(target.query)
+    assert q["error"] == ["access_denied"] and q["state"] == ["client-state-123"]
+
+
+async def test_consent_post_without_the_browser_cookie_is_refused(mcp_client, google_env):
+    """A cross-site POST carries no SameSite=Lax cookie: it must not reach Google."""
+    reg = await _register(mcp_client)
+    _verifier, challenge = _pkce()
+    page = await mcp_client.get(await _start_authorize(mcp_client, reg, challenge))
+    fields = _form_fields(page.text)
+    mcp_client.cookies.delete("tasks_mcp_authz")
+    r = await mcp_client.post(
+        "/authorize/consent", data={**fields, "decision": "approve"}, follow_redirects=False
+    )
+    assert r.status_code == 403
+    # A forged csrf field with some other cookie fails too.
+    mcp_client.cookies.set("tasks_mcp_authz", "attacker-nonce")
+    r = await mcp_client.post(
+        "/authorize/consent", data={**fields, "decision": "approve"}, follow_redirects=False
+    )
+    assert r.status_code == 403
+
+
+async def test_consent_refuses_a_tampered_or_missing_request(mcp_client):
+    r = await mcp_client.get("/authorize/consent", params={"request": "a.b.c"})
+    assert r.status_code == 400
+    r = await mcp_client.get("/authorize/consent")
+    assert r.status_code == 400
+
+
+async def test_google_callback_in_another_browser_is_denied(
+    mcp_client, test_user, google_env, monkeypatch
+):
+    """The state is bound to the browser that approved: lifted elsewhere, it gets no code."""
+    reg = await _register(mcp_client)
+    _verifier, challenge = _pkce()
+    state = await _authorize(mcp_client, reg, challenge)
+    _fake_google(monkeypatch, {"sub": "g", "email": test_user.email, "email_verified": True})
+    mcp_client.cookies.delete("tasks_mcp_authz")
+    back = await _google_callback(mcp_client, state)
+    assert back["error"] == "access_denied"
+    assert "code" not in back
+
+
+async def _token_row(db, raw: str):
+    from app.models.mcp_oauth import OAuthToken, hash_token
+
+    return await db.get(OAuthToken, hash_token(raw))
+
+
+async def test_refresh_token_reuse_revokes_the_family(
+    mcp_client, test_user, google_env, monkeypatch, db
+):
+    from datetime import timedelta
+
+    reg, first = await _sign_in_and_get_tokens(mcp_client, test_user, monkeypatch)
+    r = await _refresh(mcp_client, reg, first)
+    assert r.status_code == 200
+    second = r.json()
+    r = await _refresh(mcp_client, reg, second)
+    assert r.status_code == 200
+    third = r.json()
+    rows = [await _token_row(db, t["refresh_token"]) for t in (first, second, third)]
+    assert len({row.family_id for row in rows}) == 1
+
+    # Within the grace period a retry of a rotated token is just refused.
+    retry = await _refresh(mcp_client, reg, second)
+    assert retry.status_code == 400
+    await _call(mcp_client, third["access_token"], "tools/list")
+
+    # Later, the same replay means someone else holds the chain: everything in it dies.
+    rows[1].revoked_at -= timedelta(seconds=oauth.REFRESH_REUSE_GRACE_SECONDS + 5)
+    await db.flush()
+    replay = await _refresh(mcp_client, reg, second)
+    assert replay.status_code == 400
+    assert replay.json()["error"] == "invalid_grant"
+    dead = await mcp_client.post(
+        "/mcp",
+        json=_rpc("tools/list"),
+        headers={**MCP_HEADERS, "Authorization": f"Bearer {third['access_token']}"},
+    )
+    assert dead.status_code == 401
+    assert (await _refresh(mcp_client, reg, third)).status_code == 400
+
+
+async def test_tokens_from_before_families_still_refresh(
+    mcp_client, test_user, google_env, monkeypatch, db
+):
+    """Rows written before family_id existed (NULL) keep working; the chain starts there."""
+    reg, tokens = await _sign_in_and_get_tokens(mcp_client, test_user, monkeypatch)
+    for raw in (tokens["access_token"], tokens["refresh_token"]):
+        (await _token_row(db, raw)).family_id = None
+    await db.flush()
+    old_pair = (await _token_row(db, tokens["refresh_token"])).pair_id
+
+    r = await _refresh(mcp_client, reg, tokens)
+    assert r.status_code == 200, r.text
+    fresh = r.json()
+    assert (await _token_row(db, fresh["refresh_token"])).family_id == old_pair
+    await _call(mcp_client, fresh["access_token"], "tools/list")
+
+
+async def test_registration_is_capped_per_hour(mcp_client, monkeypatch):
+    monkeypatch.setattr(oauth, "MAX_REGISTRATIONS_PER_HOUR", 2)
+    await _register(mcp_client)
+    await _register(mcp_client)
+    r = await mcp_client.post(
+        "/register",
+        json={
+            "client_name": "Claude",
+            "redirect_uris": [CLAUDE_CALLBACK],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+        },
+    )
+    assert r.status_code == 400
+    assert r.json()["error"] == "invalid_client_metadata"
+
+
+async def test_registration_refuses_too_many_redirect_uris(mcp_client):
+    r = await mcp_client.post(
+        "/register",
+        json={
+            "client_name": "Claude",
+            "redirect_uris": [f"https://claude.ai/cb/{n}" for n in range(6)],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+        },
+    )
+    assert r.status_code == 400
+    assert r.json()["error"] == "invalid_redirect_uri"

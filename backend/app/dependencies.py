@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.security import decode_session_token, refreshed_access_token
+from app.core.security import decode_session_token, refreshed_access_token, session_is_current
 from app.db.session import get_db
 from app.models.api_key import ApiKey
 from app.models.user import User
@@ -57,16 +57,37 @@ async def get_current_user(
 
     if not session:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+    if not session:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+    user = await user_from_session_cookie(db, session, response)
+    if user is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid session")
+    return user
+
+
+async def user_from_session_cookie(
+    db: AsyncSession, session: str | None, response: Response | None = None
+) -> User | None:
+    """The user a session cookie belongs to, if it is valid and not revoked, else None.
+
+    Revocation: the cookie's "sv" claim must match users.session_version (see
+    core.security.session_is_current). With `response`, a cookie that is due for renewal, or
+    that predates the claim, is re-issued on it.
+    """
+    if not session:
+        return None
     token = decode_session_token(session)
     if not token:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid session")
-    result = await db.execute(select(User).where(User.id == token.user_id))
-    user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found")
-    renewed = refreshed_access_token(token)
-    if renewed:
-        set_session_cookie(response, renewed)
+        return None
+    user = await db.scalar(select(User).where(User.id == token.user_id))
+    if user is None or not session_is_current(token, user.session_version):
+        return None
+    if response is not None:
+        renewed = refreshed_access_token(
+            token, user.session_version or 0, force=token.session_version is None
+        )
+        if renewed:
+            set_session_cookie(response, renewed)
     return user
 
 

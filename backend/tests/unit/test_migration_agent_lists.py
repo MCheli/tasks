@@ -86,7 +86,7 @@ async def test_migration_marks_existing_tasks_human_and_keeps_counts(engine):
         ).all()
     assert [(c, int(n)) for c, n in before] == [("personal", 2), ("professional", 1)]
 
-    await _run(lambda: command.upgrade(cfg, "head"))
+    await _run(lambda: command.upgrade(cfg, "c3d4e5f6a7b8"))
 
     async with engine.begin() as conn:
         version = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar()

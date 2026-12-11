@@ -103,42 +103,175 @@ async def test_google_login_redirects_when_configured(client, monkeypatch):
     assert "accounts.google.com" in resp.headers.get("location", "")
 
 
-async def test_login_is_limited_after_repeated_failures(client, test_user):
-    from app.core.rate_limit import login_limiter
+def _from(ip: str) -> dict:
+    """Headers NGINX/Cloudflare would add for a visitor at `ip` (the test client is trusted)."""
+    return {"CF-Connecting-IP": ip}
 
-    login_limiter.reset()
-    try:
-        for _ in range(login_limiter.max_failures):
-            resp = await client.post(
-                "/api/auth/login", json={"email": test_user.email, "password": "nope"}
-            )
-            assert resp.status_code == 401
-        # Even the right password is refused until the window passes.
-        resp = await client.post(
-            "/api/auth/login", json={"email": test_user.email.upper(), "password": "secret"}
-        )
-        assert resp.status_code == 429
-    finally:
-        login_limiter.reset()
+
+async def _fail(client, email: str, ip: str, password: str = "nope"):
+    return await client.post(
+        "/api/auth/login", json={"email": email, "password": password}, headers=_from(ip)
+    )
+
+
+async def test_login_is_limited_after_repeated_failures(client, test_user):
+    from app.config import settings
+
+    for _ in range(settings.LOGIN_MAX_FAILURES_PER_EMAIL_AND_IP):
+        assert (await _fail(client, test_user.email, "203.0.113.5")).status_code == 401
+    # Even the right password is refused from that address until the window passes.
+    resp = await _fail(client, test_user.email.upper(), "203.0.113.5", "secret")
+    assert resp.status_code == 429
+    # The owner signing in from somewhere else is not locked out by it.
+    resp = await _fail(client, test_user.email, "198.51.100.7", "secret")
+    assert resp.status_code == 200
+
+
+async def test_login_failures_are_stored_in_the_database(client, test_user, db):
+    """The budget lives in Postgres, so every worker and pod sees the same counts."""
+    from sqlalchemy import func, select
+
+    from app.models.login_failure import LoginFailure
+
+    await _fail(client, test_user.email, "203.0.113.5")
+    await _fail(client, "ghost@example.com", "203.0.113.5")
+    rows = (await db.execute(select(LoginFailure))).scalars().all()
+    assert len(rows) == 2
+    assert {r.ip_key for r in rows} and len({r.ip_key for r in rows}) == 1
+    # Stored hashed, never in the clear.
+    assert all("203.0.113.5" not in r.ip_key and "@" not in r.email_key for r in rows)
+    assert await db.scalar(select(func.count()).select_from(LoginFailure)) == 2
+
+
+async def test_one_address_spraying_many_emails_is_limited(client, test_user, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "LOGIN_MAX_FAILURES_PER_IP", 5)
+    for n in range(5):
+        assert (await _fail(client, f"user{n}@example.com", "203.0.113.9")).status_code == 401
+    assert (await _fail(client, test_user.email, "203.0.113.9", "secret")).status_code == 429
+
+
+async def test_one_email_from_many_addresses_is_limited(client, test_user, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "LOGIN_MAX_FAILURES_PER_EMAIL", 6)
+    for n in range(6):
+        assert (await _fail(client, test_user.email, f"203.0.113.{n + 20}")).status_code == 401
+    assert (await _fail(client, test_user.email, "198.51.100.1", "secret")).status_code == 429
 
 
 async def test_successful_login_clears_failures(client, test_user):
-    from app.core.rate_limit import login_limiter
+    from app.config import settings
 
-    login_limiter.reset()
-    try:
-        for _ in range(login_limiter.max_failures - 1):
-            await client.post("/api/auth/login", json={"email": test_user.email, "password": "no"})
-        ok = await client.post(
-            "/api/auth/login", json={"email": test_user.email, "password": "secret"}
-        )
-        assert ok.status_code == 200
-        bad = await client.post(
-            "/api/auth/login", json={"email": test_user.email, "password": "no"}
-        )
-        assert bad.status_code == 401
-    finally:
-        login_limiter.reset()
+    for _ in range(settings.LOGIN_MAX_FAILURES_PER_EMAIL_AND_IP - 1):
+        await _fail(client, test_user.email, "203.0.113.5")
+    ok = await _fail(client, test_user.email, "203.0.113.5", "secret")
+    assert ok.status_code == 200
+    # The count starts again: one more failure is a 401, not a 429.
+    assert (await _fail(client, test_user.email, "203.0.113.5")).status_code == 401
+
+
+async def test_unknown_email_still_runs_a_password_check(client, test_user, monkeypatch):
+    """Timing must not reveal which emails exist: an unknown email costs a bcrypt verify too."""
+    from app.core import security
+
+    calls = []
+    real = security.pwd_ctx.verify
+
+    def _counting(password, hashed):
+        calls.append(hashed)
+        return real(password, hashed)
+
+    monkeypatch.setattr(security.pwd_ctx, "verify", _counting)
+    assert (await _fail(client, "ghost@example.com", "203.0.113.5")).status_code == 401
+    assert len(calls) == 1 and calls[0].startswith("$2")
+    # A user without a password (Google only) costs the same.
+    test_user.hashed_password = None
+    assert (await _fail(client, test_user.email, "203.0.113.6")).status_code == 401
+    assert len(calls) == 2
+
+
+# ---------------------------------------------------------------------------
+# Server-side session revocation (users.session_version)
+
+
+async def test_logout_revokes_a_copied_cookie(authed_client, test_user):
+    """Logout used to only delete the cookie; a copy of it must stop working too."""
+    copied = authed_client.cookies.get("session")
+    assert (await authed_client.post("/api/auth/logout")).status_code == 204
+    authed_client.cookies.clear()
+    authed_client.cookies.set("session", copied)
+    resp = await authed_client.get("/api/auth/me")
+    assert resp.status_code == 401
+    assert test_user.session_version == 1
+
+
+async def test_logout_ends_other_browsers_sessions(client, test_user):
+    from app.core.security import session_token_for
+
+    other_browser = session_token_for(test_user)
+    login = await client.post(
+        "/api/auth/login", json={"email": test_user.email, "password": "secret"}
+    )
+    assert login.status_code == 200
+    await client.post("/api/auth/logout")
+    client.cookies.clear()
+    client.cookies.set("session", other_browser)
+    assert (await client.get("/api/auth/me")).status_code == 401
+    # Signing in again works and gets a cookie at the new version.
+    login = await client.post(
+        "/api/auth/login", json={"email": test_user.email, "password": "secret"}
+    )
+    assert login.status_code == 200
+    assert (await client.get("/api/auth/me")).status_code == 200
+
+
+async def test_password_change_revokes_sessions(client, test_user, db):
+    from app.core.security import hash_password, session_token_for
+
+    cookie = session_token_for(test_user)
+    test_user.hashed_password = hash_password("new-secret")
+    await db.flush()
+    assert test_user.session_version == 1
+    client.cookies.set("session", cookie)
+    assert (await client.get("/api/auth/me")).status_code == 401
+
+
+async def test_cookie_from_before_session_versions_is_accepted_once_and_reissued(client, test_user):
+    """Cookies issued before the "sv" claim keep working (and get the claim) until the user's
+    first sign-out or password change."""
+    import jwt
+
+    from app.config import settings
+    from app.core.security import create_access_token, decode_session_token
+
+    claims = jwt.decode(
+        create_access_token(test_user.id), settings.JWT_SECRET, algorithms=["HS256"]
+    )
+    del claims["sv"]
+    legacy = jwt.encode(claims, settings.JWT_SECRET, algorithm="HS256")
+    client.cookies.set("session", legacy)
+    resp = await client.get("/api/auth/me")
+    assert resp.status_code == 200
+    reissued = resp.cookies.get("session")
+    assert reissued and decode_session_token(reissued).session_version == 0
+
+    # After a sign-out elsewhere, a claimless cookie is refused.
+    test_user.revoke_sessions()
+    client.cookies.clear()
+    client.cookies.set("session", legacy)
+    assert (await client.get("/api/auth/me")).status_code == 401
+
+
+async def test_demo_logout_does_not_revoke_the_shared_persona(client, test_user, monkeypatch):
+    from app.config import settings
+    from app.core.security import session_token_for
+
+    monkeypatch.setattr(settings, "DEMO_MODE", True)
+    client.cookies.set("session", session_token_for(test_user))
+    assert (await client.post("/api/auth/logout")).status_code == 204
+    assert test_user.session_version == 0
 
 
 async def test_google_callback_refuses_unverified_email(client, test_user, monkeypatch):
@@ -249,10 +382,10 @@ async def test_repeated_google_callback_with_a_session_opens_the_app(
     """iOS can deliver one sign-in's callback twice; the second copy fails but is already signed in."""
     from authlib.integrations.base_client.errors import OAuthError
 
-    from app.core.security import create_access_token
+    from app.core.security import session_token_for
 
     _fake_oauth(monkeypatch, error=OAuthError(error="invalid_grant"))
-    client.cookies.set("session", create_access_token(test_user.id))
+    client.cookies.set("session", session_token_for(test_user))
     try:
         resp = await client.get("/api/auth/google/callback", follow_redirects=False)
     finally:

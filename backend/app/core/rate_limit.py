@@ -1,50 +1,81 @@
-"""In-memory limit on failed password logins, keyed by email.
+"""Limit on failed password sign-ins, shared by every worker through Postgres.
 
-Keyed by email rather than IP: behind Cloudflare and NGINX every request reaches uvicorn from the
-proxy's address. State is per worker process and resets on restart, which is enough to turn an
-online password guess from thousands per minute into a handful per window.
+Each failure is one row (login_failures) holding keyed hashes of the email and of the client
+address (app/core/client_ip.py). Sign-in is refused while, inside the window, any of these
+budgets is spent:
+
+- the email from this address (TASKS_LOGIN_MAX_FAILURES_PER_EMAIL_AND_IP): the normal case,
+  and someone guessing at an account from one place cannot lock its owner out elsewhere;
+- this address across emails (TASKS_LOGIN_MAX_FAILURES_PER_IP): spraying many accounts;
+- the email from anywhere (TASKS_LOGIN_MAX_FAILURES_PER_EMAIL): guessing from many addresses,
+  or with a forged address header. This one can lock the account for the window; it is set
+  high enough that only an attack reaches it.
+
+A successful sign-in clears the email's failures from that address. Rows older than the window
+are deleted as new failures arrive. The public demo has no password sign-in, so nothing here
+writes there.
 """
 
 from __future__ import annotations
 
-import time
-from collections import defaultdict, deque
+import hashlib
+import hmac
+from datetime import timedelta
+
+from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.models.login_failure import LoginFailure
+
+
+def _key(kind: str, value: str) -> str:
+    return hmac.new(
+        settings.API_KEY_PEPPER.encode("utf-8"),
+        f"{kind}:{value.strip().lower()}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _window_start():
+    return func.now() - timedelta(seconds=settings.LOGIN_WINDOW_SECONDS)
 
 
 class FailedLoginLimiter:
-    def __init__(self, max_failures: int = 10, window_seconds: float = 15 * 60) -> None:
-        self.max_failures = max_failures
-        self.window_seconds = window_seconds
-        self._failures: dict[str, deque[float]] = defaultdict(deque)
+    async def is_blocked(self, db: AsyncSession, email: str, ip: str) -> bool:
+        e, i = _key("email", email), _key("ip", ip)
+        pair, by_ip, by_email = (
+            await db.execute(
+                select(
+                    func.count().filter(
+                        and_(LoginFailure.email_key == e, LoginFailure.ip_key == i)
+                    ),
+                    func.count().filter(LoginFailure.ip_key == i),
+                    func.count().filter(LoginFailure.email_key == e),
+                ).where(
+                    or_(LoginFailure.email_key == e, LoginFailure.ip_key == i),
+                    LoginFailure.created_at > _window_start(),
+                )
+            )
+        ).one()
+        return (
+            pair >= settings.LOGIN_MAX_FAILURES_PER_EMAIL_AND_IP
+            or by_ip >= settings.LOGIN_MAX_FAILURES_PER_IP
+            or by_email >= settings.LOGIN_MAX_FAILURES_PER_EMAIL
+        )
 
-    def _recent(self, key: str, now: float) -> deque[float]:
-        q = self._failures[key]
-        while q and now - q[0] > self.window_seconds:
-            q.popleft()
-        return q
+    async def record_failure(self, db: AsyncSession, email: str, ip: str) -> None:
+        await db.execute(delete(LoginFailure).where(LoginFailure.created_at <= _window_start()))
+        db.add(LoginFailure(email_key=_key("email", email), ip_key=_key("ip", ip)))
+        await db.flush()
 
-    def is_blocked(self, email: str) -> bool:
-        key = email.lower()
-        if key not in self._failures:
-            return False
-        q = self._recent(key, time.monotonic())
-        if not q:
-            del self._failures[key]
-            return False
-        return len(q) >= self.max_failures
-
-    def record_failure(self, email: str) -> None:
-        now = time.monotonic()
-        if len(self._failures) > 10_000:  # spraying many emails must not grow memory forever
-            for key in [k for k in self._failures if not self._recent(k, now)]:
-                del self._failures[key]
-        self._recent(email.lower(), now).append(now)
-
-    def reset(self, email: str | None = None) -> None:
-        if email is None:
-            self._failures.clear()
-        else:
-            self._failures.pop(email.lower(), None)
+    async def clear(self, db: AsyncSession, email: str, ip: str) -> None:
+        await db.execute(
+            delete(LoginFailure).where(
+                LoginFailure.email_key == _key("email", email),
+                LoginFailure.ip_key == _key("ip", ip),
+            )
+        )
 
 
 login_limiter = FailedLoginLimiter()
