@@ -66,6 +66,16 @@ class Settings(BaseSettings):
     COOKIE_SECURE: bool = False
     COOKIE_DOMAIN: str | None = None
 
+    # Failed password sign-ins (app/core/rate_limit.py), counted in Postgres over a sliding
+    # window: per email from one address, per address across emails (spraying), and per email
+    # from anywhere (a distributed guess; this one can lock the account for the window).
+    LOGIN_WINDOW_SECONDS: int = 15 * 60
+    LOGIN_MAX_FAILURES_PER_EMAIL_AND_IP: int = 10
+    LOGIN_MAX_FAILURES_PER_IP: int = 30
+    LOGIN_MAX_FAILURES_PER_EMAIL: int = 50
+    # Networks whose CF-Connecting-IP / X-Real-IP headers are believed (app/core/client_ip.py).
+    TRUSTED_PROXIES: str = "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128"
+
     # API keys — pepper for HMAC hashing. Rotating this invalidates all keys.
     API_KEY_PEPPER: str = Field(default=DEV_API_KEY_PEPPER)
 
@@ -111,6 +121,16 @@ class Settings(BaseSettings):
     @property
     def allowed_origins_list(self) -> list[str]:
         return [s.strip() for s in self.ALLOWED_ORIGINS.split(",") if s.strip()]
+
+    @property
+    def trusted_proxy_networks(self) -> tuple:
+        import ipaddress
+
+        return tuple(
+            ipaddress.ip_network(n.strip(), strict=False)
+            for n in self.TRUSTED_PROXIES.split(",")
+            if n.strip()
+        )
 
     @property
     def mcp_allowed_emails(self) -> frozenset[str]:

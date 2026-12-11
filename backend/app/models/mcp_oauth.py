@@ -6,7 +6,8 @@ Three small tables, all keyed so that the two uvicorn workers can share them:
   is the RFC 7591 client information the SDK hands us, kept whole as JSON.
 - mcp_oauth_codes: one-time authorization codes, stored hashed, used once.
 - mcp_oauth_tokens: opaque access and refresh tokens, stored hashed. An access/refresh pair
-  shares a pair_id so revoking one revokes both.
+  shares a pair_id so revoking one revokes both; the pairs that rotation chains together share
+  a family_id, so a replayed refresh token can revoke the chain.
 """
 
 from __future__ import annotations
@@ -76,6 +77,10 @@ class OAuthToken(Base):
     token_hash: Mapped[str] = mapped_column(String(128), primary_key=True)
     kind: Mapped[str] = mapped_column(String(10), nullable=False)  # access | refresh
     pair_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False, default=uuid4)
+    # Every pair descended from one authorization by refresh rotation shares a family_id (the
+    # first pair's pair_id). Presenting a rotated refresh token again revokes the whole family.
+    # NULL on rows from before this column: their family is their own pair_id.
+    family_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     client_id: Mapped[str] = mapped_column(String(64), nullable=False)
     user_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
@@ -89,4 +94,7 @@ class OAuthToken(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    __table_args__ = (Index("ix_mcp_oauth_tokens_pair", "pair_id"),)
+    __table_args__ = (
+        Index("ix_mcp_oauth_tokens_pair", "pair_id"),
+        Index("ix_mcp_oauth_tokens_family", "family_id"),
+    )

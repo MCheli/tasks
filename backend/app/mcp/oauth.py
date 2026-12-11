@@ -1,11 +1,18 @@
 """OAuth 2.1 authorization server for the MCP connector, backed by Postgres.
 
 claude.ai registers itself (RFC 7591), sends the user to /authorize with PKCE, and we send the
-user on to Google. Google comes back to the app's existing callback (the redirect URI the Tasks
-OAuth client already has registered) with our signed `state`; the callback recognises an MCP
-state and hands it to `complete_google_sign_in`, which checks the verified email against
-TASKS_MCP_ALLOWED_EMAILS and the app's users, issues a one-time code, and redirects to
-claude.ai. /token then exchanges the code (PKCE verified by the SDK) for opaque tokens.
+user to a consent page (/authorize/consent) that names the client and where its code will go.
+Approve sets nothing new up yet: it sends the browser to Google with our signed `state`, which
+is bound to that browser by a random nonce in a cookie set by the consent page. Google comes
+back to the app's existing callback (the redirect URI the Tasks OAuth client already has
+registered); the callback recognises an MCP state and hands it to `complete_google_sign_in`,
+which checks the browser binding, the verified email against TASKS_MCP_ALLOWED_EMAILS and the
+app's users, issues a one-time code, and redirects to claude.ai. /token then exchanges the code
+(PKCE verified by the SDK) for opaque tokens.
+
+Refresh tokens rotate on every use. Pairs chained by rotation share a family; presenting an
+already-rotated refresh token again (after a short grace for a client's own retry) revokes the
+whole family, since it means two parties hold the chain.
 
 Bearer tokens accepted on /mcp: the opaque access tokens issued here, and the app's own API
 keys (tsk_...), so scheduled jobs can use the tools without OAuth.
@@ -13,6 +20,8 @@ keys (tsk_...), so scheduled jobs can use the tools without OAuth.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import secrets
 import time
@@ -32,7 +41,7 @@ from mcp.server.auth.provider import (
     TokenError,
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -48,6 +57,14 @@ SCOPE = "tasks"
 CODE_TTL_SECONDS = 5 * 60
 STATE_TTL_SECONDS = 10 * 60
 STATE_TYP = "tasks-mcp-authorize"
+REQUEST_TYP = "tasks-mcp-consent"
+CONSENT_PATH = "/authorize/consent"
+BINDING_COOKIE = "tasks_mcp_authz"
+# A rotated refresh token presented again within this many seconds is refused without revoking
+# the family: a client retrying a refresh whose response it lost, or two workers racing.
+REFRESH_REUSE_GRACE_SECONDS = 30
+MAX_REDIRECT_URIS = 5
+MAX_REGISTRATIONS_PER_HOUR = 20
 ACCESS_PREFIX = "mcpa_"
 REFRESH_PREFIX = "mcpr_"
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -90,14 +107,43 @@ def redirect_allowed(uri: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def encode_state(client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
+_PENDING_FIELDS = (
+    "client_id",
+    "redirect_uri",
+    "explicit",
+    "code_challenge",
+    "state",
+    "scopes",
+    "resource",
+)
+
+
+def _sign(typ: str, claims: dict) -> str:
     now = int(time.time())
     return jwt.encode(
+        {"typ": typ, "iat": now, "exp": now + STATE_TTL_SECONDS, **claims},
+        settings.JWT_SECRET,
+        algorithm=settings.JWT_ALGORITHM,
+    )
+
+
+def _verify(token: str | None, typ: str) -> dict | None:
+    if not token or token.count(".") != 2:
+        return None
+    try:
+        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+    except (jwt.PyJWTError, ValueError):
+        return None
+    if payload.get("typ") != typ:
+        return None
+    return payload
+
+
+def encode_request(client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
+    """The pending authorization, signed, for the consent page's URL."""
+    return _sign(
+        REQUEST_TYP,
         {
-            "typ": STATE_TYP,
-            "iat": now,
-            "exp": now + STATE_TTL_SECONDS,
-            "nonce": secrets.token_urlsafe(16),
             "client_id": client.client_id,
             "redirect_uri": str(params.redirect_uri),
             "explicit": params.redirect_uri_provided_explicitly,
@@ -106,22 +152,39 @@ def encode_state(client: OAuthClientInformationFull, params: AuthorizationParams
             "scopes": params.scopes or [SCOPE],
             "resource": params.resource,
         },
-        settings.JWT_SECRET,
-        algorithm=settings.JWT_ALGORITHM,
+    )
+
+
+def decode_request(token: str | None) -> dict | None:
+    return _verify(token, REQUEST_TYP)
+
+
+def binding_hash(nonce: str) -> str:
+    return hashlib.sha256(nonce.encode("utf-8")).hexdigest()
+
+
+def csrf_token(nonce: str) -> str:
+    """The consent form's hidden field: derived from the browser's binding cookie."""
+    return hmac.new(
+        settings.JWT_SECRET.encode("utf-8"), f"consent:{nonce}".encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def encode_state(pending: dict, binding: str) -> str:
+    """Google's `state`: the approved request plus the hash of this browser's binding nonce."""
+    return _sign(
+        STATE_TYP,
+        {
+            "nonce": secrets.token_urlsafe(16),
+            "binding": binding,
+            **{k: pending.get(k) for k in _PENDING_FIELDS},
+        },
     )
 
 
 def decode_state(state: str | None) -> dict | None:
     """The pending request if `state` is one of ours (and unexpired), else None."""
-    if not state or state.count(".") != 2:
-        return None
-    try:
-        payload = jwt.decode(state, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-    except (jwt.PyJWTError, ValueError):
-        return None
-    if payload.get("typ") != STATE_TYP:
-        return None
-    return payload
+    return _verify(state, STATE_TYP)
 
 
 def google_authorize_url(state: str) -> str:
@@ -175,13 +238,19 @@ def _redirect_with(base: str, **params: str | None) -> str:
 
 
 async def complete_google_sign_in(
-    db: AsyncSession, pending: dict, code: str | None, error: str | None
+    db: AsyncSession,
+    pending: dict,
+    code: str | None,
+    error: str | None,
+    binding_nonce: str | None = None,
 ) -> str:
     """Finish the authorization: returns the URL to send the browser to (claude.ai's callback).
 
-    Only a verified Google email on the allowlist that is also an existing user gets a code.
-    Nothing here creates users. Failures redirect to the client with access_denied, never with
-    the email or the reason in detail.
+    The callback must arrive in the browser that approved the consent page (its binding cookie
+    matches the state), so a state lifted from one browser can't finish in another. Only a
+    verified Google email on the allowlist that is also an existing user gets a code. Nothing
+    here creates users. Failures redirect to the client with access_denied, never with the
+    email or the reason in detail.
     """
     client_redirect = pending["redirect_uri"]
     client_state = pending.get("state")
@@ -190,6 +259,13 @@ async def complete_google_sign_in(
         logger.warning("MCP connector sign-in refused: %s", reason)
         return _redirect_with(client_redirect, error="access_denied", state=client_state)
 
+    expected = pending.get("binding")
+    if (
+        not expected
+        or not binding_nonce
+        or not hmac.compare_digest(str(expected), binding_hash(binding_nonce))
+    ):
+        return denied("callback did not come from the browser that approved the request")
     if error or not code:
         return denied(f"Google returned {error or 'no code'}")
     try:
@@ -250,10 +326,26 @@ class TasksOAuthProvider:
         return OAuthClientInformationFull.model_validate(row.info)
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
+        """Dynamic registration is open (claude.ai needs it), so it is kept small: redirect URIs
+        only on TASKS_MCP_REDIRECT_HOSTS, a few of them, and a cap on registrations per hour
+        so the table can't be flooded. A registered client gets nothing without the consent
+        page and an allowlisted Google sign-in."""
         uris = [str(u) for u in client_info.redirect_uris or []]
         if not uris or not all(redirect_allowed(u) for u in uris):
             raise RegistrationError("invalid_redirect_uri", "Redirect URI host is not allowed")
+        if len(uris) > MAX_REDIRECT_URIS:
+            raise RegistrationError("invalid_redirect_uri", "Too many redirect URIs")
         async with mcp_db.session() as db:
+            recent = await db.scalar(
+                select(func.count())
+                .select_from(OAuthClient)
+                .where(OAuthClient.created_at > func.now() - timedelta(hours=1))
+            )
+            if (recent or 0) >= MAX_REGISTRATIONS_PER_HOUR:
+                logger.warning("MCP connector: registration refused, hourly cap reached")
+                raise RegistrationError(
+                    "invalid_client_metadata", "Too many registrations; try again later"
+                )
             db.add(
                 OAuthClient(
                     client_id=client_info.client_id,
@@ -280,7 +372,9 @@ class TasksOAuthProvider:
         # Also checked here for clients registered before the host list existed.
         if not redirect_allowed(str(params.redirect_uri)):
             raise AuthorizeError("invalid_request", "Redirect URI host is not allowed")
-        return google_authorize_url(encode_state(client, params))
+        # The user approves (or denies) on our consent page before anything goes to Google.
+        base = str(settings.PUBLIC_URL).rstrip("/")
+        return f"{base}{CONSENT_PATH}?{urlencode({'request': encode_request(client, params)})}"
 
     # -- codes -------------------------------------------------------------------------
 
@@ -324,7 +418,10 @@ class TasksOAuthProvider:
     ) -> RefreshToken | None:
         async with mcp_db.session() as db:
             row = await db.get(OAuthTokenRow, hash_token(refresh_token))
-        if row is None or row.kind != "refresh" or row.revoked_at is not None:
+            if row is not None and row.kind == "refresh" and row.revoked_at is not None:
+                await self._on_refresh_reuse(db, row)
+                return None
+        if row is None or row.kind != "refresh":
             return None
         if row.client_id != client.client_id:
             return None
@@ -341,7 +438,8 @@ class TasksOAuthProvider:
         self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str]
     ) -> OAuthToken:
         async with mcp_db.session() as db:
-            row = await db.get(OAuthTokenRow, hash_token(refresh_token.token))
+            # Row lock: two concurrent refreshes with one token must not both rotate it.
+            row = await db.get(OAuthTokenRow, hash_token(refresh_token.token), with_for_update=True)
             if row is None or row.revoked_at is not None:
                 raise TokenError("invalid_grant", "refresh token is no longer valid")
             # The allowlist is re-checked on every refresh, so taking an address off
@@ -353,9 +451,47 @@ class TasksOAuthProvider:
                 logger.warning("MCP connector refresh refused for client %s", client.client_id)
                 raise TokenError("invalid_grant", "account no longer allowed to use the connector")
             await self._revoke_pair(db, row.pair_id)  # rotation: the old pair dies
-            tokens = await self._issue(db, client.client_id, row.user_id, scopes, row.resource)
+            tokens = await self._issue(
+                db,
+                client.client_id,
+                row.user_id,
+                scopes,
+                row.resource,
+                family_id=row.family_id or row.pair_id,
+            )
             await db.commit()
         return tokens
+
+    async def _on_refresh_reuse(self, db: AsyncSession, row: OAuthTokenRow) -> None:
+        """A revoked refresh token was presented. Past the grace period, revoke its family."""
+        assert row.revoked_at is not None
+        if (_now() - row.revoked_at).total_seconds() <= REFRESH_REUSE_GRACE_SECONDS:
+            logger.info("MCP connector: rotated refresh token retried for client %s", row.client_id)
+            return
+        family = row.family_id or row.pair_id
+        live = (
+            (
+                await db.execute(
+                    select(OAuthTokenRow).where(
+                        or_(OAuthTokenRow.family_id == family, OAuthTokenRow.pair_id == family),
+                        OAuthTokenRow.revoked_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not live:
+            return
+        now = _now()
+        for r in live:
+            r.revoked_at = now
+        await db.commit()
+        logger.warning(
+            "MCP connector: refresh token reuse for client %s; revoked %d tokens of its family",
+            row.client_id,
+            len(live),
+        )
 
     # -- verify ------------------------------------------------------------------------
 
@@ -439,10 +575,12 @@ class TasksOAuthProvider:
         user_id: UUID,
         scopes: list[str],
         resource: str | None,
+        family_id: UUID | None = None,
     ) -> OAuthToken:
         access = ACCESS_PREFIX + secrets.token_urlsafe(32)
         refresh = REFRESH_PREFIX + secrets.token_urlsafe(32)
         pair_id = uuid4()
+        family_id = family_id or pair_id
         now = _now()
         scope_str = " ".join(scopes or [SCOPE])
         db.add(
@@ -450,6 +588,7 @@ class TasksOAuthProvider:
                 token_hash=hash_token(access),
                 kind="access",
                 pair_id=pair_id,
+                family_id=family_id,
                 client_id=client_id,
                 user_id=user_id,
                 scopes=scope_str,
@@ -462,6 +601,7 @@ class TasksOAuthProvider:
                 token_hash=hash_token(refresh),
                 kind="refresh",
                 pair_id=pair_id,
+                family_id=family_id,
                 client_id=client_id,
                 user_id=user_id,
                 scopes=scope_str,

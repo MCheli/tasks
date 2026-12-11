@@ -4,21 +4,23 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.client_ip import client_ip
 from app.core.oauth import is_google_configured, oauth_client
 from app.core.rate_limit import login_limiter
-from app.core.security import create_access_token, decode_session_token, verify_password
+from app.core.security import burn_password_check, session_token_for, verify_password
 from app.db.session import get_db
 from app.dependencies import (
     SESSION_COOKIE,
     clear_session_cookie,
     get_current_user,
     set_session_cookie,
+    user_from_session_cookie,
 )
 from app.models.user import User
 from app.schemas.auth import LoginRequest, LoginResponse
@@ -32,11 +34,18 @@ router = APIRouter()
 @router.post("/login", response_model=LoginResponse)
 async def login(
     payload: LoginRequest,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> LoginResponse:
-    """Email/password login. Returns the user and sets a session cookie."""
-    if login_limiter.is_blocked(payload.email):
+    """Email/password login. Returns the user and sets a session cookie.
+
+    Failures are limited per email and client address, in the database (core.rate_limit).
+    Every failure costs one bcrypt check, also for unknown emails, so timing does not tell
+    which emails have accounts.
+    """
+    ip = client_ip(request)
+    if await login_limiter.is_blocked(db, payload.email, ip):
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS, "Too many failed sign-ins. Try again later."
         )
@@ -46,17 +55,18 @@ async def login(
         # Fall back to as-typed match in case the DB has mixed case.
         user = await db.scalar(select(User).where(User.email == payload.email))
 
-    if (
-        not user
-        or not user.hashed_password
-        or not verify_password(payload.password, user.hashed_password)
-    ):
-        login_limiter.record_failure(payload.email)
+    if user is not None and user.hashed_password:
+        ok = verify_password(payload.password, user.hashed_password)
+    else:
+        burn_password_check(payload.password)
+        ok = False
+    if not ok:
+        await login_limiter.record_failure(db, payload.email, ip)
+        await db.commit()  # get_db rolls back on the exception below; keep the failure
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid credentials")
 
-    login_limiter.reset(payload.email)
-    token = create_access_token(user.id)
-    set_session_cookie(response, token)
+    await login_limiter.clear(db, payload.email, ip)
+    set_session_cookie(response, session_token_for(user))
     return LoginResponse(user=UserOut.model_validate(user))
 
 
@@ -72,7 +82,7 @@ async def demo_login(response: Response, db: AsyncSession = Depends(get_db)) -> 
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "The demo is being rebuilt. Try again in a minute.",
         )
-    set_session_cookie(response, create_access_token(user.id))
+    set_session_cookie(response, session_token_for(user))
     return LoginResponse(user=UserOut.model_validate(user))
 
 
@@ -87,7 +97,21 @@ async def auth_config() -> dict:
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def logout(response: Response) -> None:
+async def logout(
+    response: Response,
+    session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Sign out: the cookie is deleted and, server-side, every session cookie of the user
+    stops being accepted (users.session_version is bumped), so a copied cookie is dead too.
+
+    The connector's OAuth tokens and API keys are separate credentials and stay valid. The
+    public demo's persona is shared by every visitor, so there sign-out only drops the cookie.
+    """
+    if not settings.DEMO_MODE:
+        user = await user_from_session_cookie(db, session)
+        if user is not None:
+            user.revoke_sessions()
     clear_session_cookie(response)
 
 
@@ -141,14 +165,20 @@ async def google_callback(
     """
     # The MCP connector's sign-in uses this same registered redirect URI, with a state signed by
     # the app (app/mcp/oauth.py). Recognise it before Authlib looks for its own state cookie.
-    from app.mcp.oauth import complete_google_sign_in, decode_state
+    from app.mcp.oauth import BINDING_COOKIE, complete_google_sign_in, decode_state
 
     pending = decode_state(request.query_params.get("state"))
     if pending is not None:
         target = await complete_google_sign_in(
-            db, pending, request.query_params.get("code"), request.query_params.get("error")
+            db,
+            pending,
+            request.query_params.get("code"),
+            request.query_params.get("error"),
+            binding_nonce=request.cookies.get(BINDING_COOKIE),
         )
-        return RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
+        redirect = RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
+        redirect.delete_cookie(BINDING_COOKIE, path="/")
+        return redirect
 
     oauth = oauth_client()
     if oauth is None:
@@ -161,7 +191,7 @@ async def google_callback(
         token = await oauth.google.authorize_access_token(request)
     except Exception as exc:  # noqa: BLE001 — Authlib raises various subclasses
         existing = request.cookies.get(SESSION_COOKIE)
-        if existing and decode_session_token(existing):
+        if existing and await user_from_session_cookie(db, existing) is not None:
             logger.info(
                 "Google callback failed (%s) but the request is already signed in; opening the app",
                 type(exc).__name__,
@@ -214,7 +244,7 @@ async def google_callback(
     await db.refresh(user)
 
     # Issue a session cookie, then bounce to the SPA root.
-    session_token = create_access_token(user.id)
+    session_token = session_token_for(user)
     redirect = RedirectResponse(url="/", status_code=status.HTTP_302_FOUND)
     set_session_cookie(redirect, session_token)
     return redirect
