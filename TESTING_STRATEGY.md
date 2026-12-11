@@ -404,11 +404,13 @@ BASE=https://tasks.markcheli.com MODE=real OUT=/tmp/tour-real node scripts/demo-
 
 # E2E (requires app running at localhost:8000)
 cd e2e
-pnpm exec playwright install chromium  # first time only
+pnpm exec playwright install chromium webkit  # first time only (the mobile project is WebKit)
 pnpm test
 ```
 
-CI: see `.github/workflows/ci.yml` in `DEPLOYMENT.md`.
+CI: see `.github/workflows/ci.yml` in `DEPLOYMENT.md`. `.github/workflows/e2e.yml` runs this
+suite on every push and PR to main, against the production build served by the backend with a
+throwaway Postgres, and uploads the Playwright report when it fails.
 
 ## Anti-Patterns (Don't Do)
 

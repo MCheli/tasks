@@ -8,7 +8,8 @@ test.describe('auth', () => {
     await page.fill('input[type="password"]', TEST_PASSWORD)
     await page.click('button:has-text("Sign in")')
     await expect(page).toHaveURL(/\/cycle/)
-    await expect(page.getByText(TEST_EMAIL)).toBeVisible()
+    // The signed-in header (the app doesn't print the user's email anywhere).
+    await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible()
   })
 
   test('wrong password shows inline error', async ({ page }) => {

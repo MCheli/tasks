@@ -52,6 +52,8 @@ make test    # backend tests (starts the test Postgres on :5433) + frontend unit
 make dev     # dev Postgres, migrations, backend on :8001 with reload, Vite on :5173
 ```
 
+Tests: CI (`.github/workflows/ci.yml`) runs the backend and frontend tests; `.github/workflows/e2e.yml` runs the Playwright suite in `e2e/` (`make e2e` locally, against an app on :8000).
+
 Copy `.env.example` to `.env` first for `make dev`. Full command reference: `AGENT_INSTRUCTIONS.md` → Working with the Repo.
 
 ## Reference Repo
