@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # ---- Stage 1: Build the Vue frontend ----
-FROM node:24.23.0-alpine AS frontend-build
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS frontend-build
 WORKDIR /app/frontend
 # pnpm is installed in this build stage only (same version as package.json's packageManager);
 # the runtime stage below has no Node, npm or pnpm at all.
