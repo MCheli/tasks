@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 
 async def test_login_success_sets_cookie(client, test_user):
     resp = await client.post(
@@ -100,7 +102,9 @@ async def test_google_login_redirects_when_configured(client, monkeypatch):
     # creds in .env (added during the Google OAuth setup step).
     resp = await client.get("/api/auth/google/login", follow_redirects=False)
     assert resp.status_code in (302, 307)
-    assert "accounts.google.com" in resp.headers.get("location", "")
+    location = urlsplit(resp.headers.get("location", ""))
+    assert location.scheme == "https"
+    assert location.hostname == "accounts.google.com"
 
 
 def _from(ip: str) -> dict:
