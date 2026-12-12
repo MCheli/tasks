@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import * as tasksApi from '@/api/tasks'
 import { useCyclesStore } from '@/stores/cycles'
 import { fmtDateTime, relativeTime } from '@/composables/relativeTime'
+import { safeHref } from '@/composables/safeLink'
 
 const props = defineProps({
   task: { type: Object, required: true },
@@ -40,6 +41,8 @@ const shownStatus = computed(() => {
   return props.task.agent_status || 'open'
 })
 const isResolved = computed(() => props.task.status !== 'open')
+// Only http(s) links are clickable; any other text in the field is shown as it is.
+const linkHref = computed(() => safeHref(props.task.link))
 const linkLabel = computed(() => {
   if (!props.task.link) return ''
   try {
@@ -172,14 +175,19 @@ async function deleteTask() {
         <span :title="new Date(task.updated_at).toLocaleString()">updated {{ relativeTime(task.updated_at) }}</span>
         <span v-if="task.note_count">· {{ task.note_count }} {{ task.note_count === 1 ? 'note' : 'notes' }}</span>
         <a
-          v-if="task.link"
-          :href="task.link"
+          v-if="linkHref"
+          :href="linkHref"
           target="_blank"
           rel="noopener noreferrer"
           class="text-accent-600 hover:underline truncate max-w-56"
           :title="task.link"
           @click.stop
         >↗ {{ linkLabel }}</a>
+        <span
+          v-else-if="task.link"
+          class="truncate max-w-56"
+          :title="task.link"
+        >{{ task.link }}</span>
       </div>
 
       <!-- Expanded body -->
