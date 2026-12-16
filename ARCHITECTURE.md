@@ -183,7 +183,7 @@ Browser
 
 ## Auth Model
 
-- **Login:** `POST /api/auth/login` with `{email, password}` → returns 200 and sets `session` httpOnly cookie with JWT.
+- **Login:** `POST /api/auth/login` with `{email, password}` → returns 200 and sets the session httpOnly cookie with JWT (`__Host-session` when Secure and host-only, see `backend/app/core/cookies.py`).
 - **Logout:** `POST /api/auth/logout` → clears the cookie.
 - **Me:** `GET /api/auth/me` → current user.
 - **Google OAuth:** `/api/auth/google/login` → redirects to Google. `/api/auth/google/callback` → exchanges code, creates/finds user, sets cookie. *Wired but not configured; awaits Mark's Google Cloud setup.*

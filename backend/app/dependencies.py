@@ -4,44 +4,47 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi import Cookie, Depends, Header, HTTPException, Response, status
+from fastapi import Depends, Header, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core import cookies
 from app.core.security import decode_session_token, refreshed_access_token, session_is_current
 from app.db.session import get_db
 from app.models.api_key import ApiKey
 from app.models.user import User
 
+# Base name of the session cookie; the name on the wire is session_cookie_name() ("__Host-session"
+# when cookies are Secure and host-only, see core.cookies).
 SESSION_COOKIE = "session"
 API_KEY_HEADER = "X-API-Key"
 
 
+def session_cookie_name() -> str:
+    return cookies.cookie_name(SESSION_COOKIE)
+
+
+def session_cookie(request: Request) -> str | None:
+    """The request's session cookie value, under the current name (the plain pre-prefix name is
+    not accepted when the prefix is on; see core.cookies)."""
+    return request.cookies.get(session_cookie_name())
+
+
 def set_session_cookie(response: Response, token: str) -> None:
-    response.set_cookie(
-        key=SESSION_COOKIE,
-        value=token,
-        httponly=True,
-        secure=settings.COOKIE_SECURE,
-        samesite="lax",
-        max_age=settings.JWT_EXPIRE_DAYS * 24 * 60 * 60,
-        domain=settings.COOKIE_DOMAIN,
-        path="/",
+    cookies.set_cookie(
+        response, SESSION_COOKIE, token, max_age=settings.JWT_EXPIRE_DAYS * 24 * 60 * 60
     )
+    cookies.drop_legacy_cookie(response, SESSION_COOKIE)
 
 
 def clear_session_cookie(response: Response) -> None:
-    response.delete_cookie(
-        key=SESSION_COOKIE,
-        domain=settings.COOKIE_DOMAIN,
-        path="/",
-    )
+    cookies.delete_cookie(response, SESSION_COOKIE)
 
 
 async def get_current_user(
+    request: Request,
     response: Response,
-    session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
     x_api_key: str | None = Header(default=None, alias=API_KEY_HEADER),
     db: AsyncSession = Depends(get_db),
 ) -> User:
@@ -55,8 +58,7 @@ async def get_current_user(
     if x_api_key:
         return await _user_from_api_key(db, x_api_key)
 
-    if not session:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+    session = session_cookie(request)
     if not session:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
     user = await user_from_session_cookie(db, session, response)

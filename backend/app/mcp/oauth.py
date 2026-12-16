@@ -59,6 +59,8 @@ STATE_TTL_SECONDS = 10 * 60
 STATE_TYP = "tasks-mcp-authorize"
 REQUEST_TYP = "tasks-mcp-consent"
 CONSENT_PATH = "/authorize/consent"
+# Base name of the consent page's browser-binding cookie; on the wire it is
+# cookies.cookie_name(BINDING_COOKIE) ("__Host-tasks_mcp_authz" when cookies are Secure, host-only).
 BINDING_COOKIE = "tasks_mcp_authz"
 # A rotated refresh token presented again within this many seconds is refused without revoking
 # the family: a client retrying a refresh whose response it lost, or two workers racing.

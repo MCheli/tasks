@@ -88,3 +88,20 @@ async def authed_client(client, test_user):
     )
     assert resp.status_code == 200, resp.text
     return client
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def secure_cookies(client, monkeypatch):
+    """Production cookie settings (Secure, no Domain), so cookies get the __Host- prefix. The
+    client talks https, or its cookie jar would not send Secure cookies back."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "COOKIE_SECURE", True)
+    monkeypatch.setattr(settings, "COOKIE_DOMAIN", None)
+    client.base_url = "https://test"
+    return client
+
+
+def set_cookie_headers(resp, name: str) -> list[str]:
+    """The response's Set-Cookie headers for cookie `name` (exact name), lowercased."""
+    return [h.lower() for h in resp.headers.get_list("set-cookie") if h.split("=", 1)[0] == name]

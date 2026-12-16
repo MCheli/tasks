@@ -884,6 +884,69 @@ async def test_google_callback_in_another_browser_is_denied(
     assert "code" not in back
 
 
+async def test_full_oauth_flow_with_host_prefixed_binding_cookie(
+    mcp_client, secure_cookies, test_user, google_env, monkeypatch
+):
+    """Production cookie settings: the consent page's binding cookie is __Host-tasks_mcp_authz
+    (Secure, Path=/, no Domain), the flow completes with it, and the callback deletes it with
+    the same attributes (a browser ignores a __Host- deletion without them)."""
+    from tests.api.conftest import set_cookie_headers
+
+    reg = await _register(mcp_client)
+    verifier, challenge = _pkce()
+    page = await mcp_client.get(await _start_authorize(mcp_client, reg, challenge))
+    [binding] = set_cookie_headers(page, "__Host-tasks_mcp_authz")
+    assert "; secure" in binding and "; path=/" in binding and "domain=" not in binding
+    assert not set_cookie_headers(page, "tasks_mcp_authz")
+    fields = _form_fields(page.text)
+    r = await mcp_client.post(
+        "/authorize/consent", data={**fields, "decision": "approve"}, follow_redirects=False
+    )
+    assert r.status_code == 303, r.text
+    state = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+
+    _fake_google(monkeypatch, {"sub": "g-1", "email": test_user.email, "email_verified": True})
+    cb = await mcp_client.get(
+        "/api/auth/google/callback",
+        params={"state": state, "code": "google-code"},
+        follow_redirects=False,
+    )
+    assert cb.status_code == 302
+    back = parse_qs(urlparse(cb.headers["location"]).query)
+    assert "code" in back and "error" not in back
+    [deleted] = set_cookie_headers(cb, "__Host-tasks_mcp_authz")
+    assert "max-age=0" in deleted and "; secure" in deleted and "; path=/" in deleted
+
+    token = await mcp_client.post(
+        "/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": back["code"][0],
+            "redirect_uri": CLAUDE_CALLBACK,
+            "client_id": reg["client_id"],
+            "client_secret": reg["client_secret"],
+            "code_verifier": verifier,
+        },
+    )
+    assert token.status_code == 200, token.text
+
+
+async def test_plain_named_binding_cookie_is_not_accepted_when_prefixed(
+    mcp_client, secure_cookies, google_env
+):
+    reg = await _register(mcp_client)
+    _verifier, challenge = _pkce()
+    page = await mcp_client.get(await _start_authorize(mcp_client, reg, challenge))
+    fields = _form_fields(page.text)
+    nonce = mcp_client.cookies.get("__Host-tasks_mcp_authz")
+    mcp_client.cookies.delete("__Host-tasks_mcp_authz")
+    mcp_client.cookies.set("tasks_mcp_authz", nonce)
+    r = await mcp_client.post(
+        "/authorize/consent", data={**fields, "decision": "approve"}, follow_redirects=False
+    )
+    assert r.status_code == 403
+
+
 async def _token_row(db, raw: str):
     from app.models.mcp_oauth import OAuthToken, hash_token
 

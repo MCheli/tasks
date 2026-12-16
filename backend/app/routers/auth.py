@@ -4,21 +4,22 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core import cookies
 from app.core.client_ip import client_ip
 from app.core.oauth import is_google_configured, oauth_client
 from app.core.rate_limit import login_limiter
 from app.core.security import burn_password_check, session_token_for, verify_password
 from app.db.session import get_db
 from app.dependencies import (
-    SESSION_COOKIE,
     clear_session_cookie,
     get_current_user,
+    session_cookie,
     set_session_cookie,
     user_from_session_cookie,
 )
@@ -98,8 +99,8 @@ async def auth_config() -> dict:
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(
+    request: Request,
     response: Response,
-    session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     """Sign out: the cookie is deleted and, server-side, every session cookie of the user
@@ -109,7 +110,7 @@ async def logout(
     public demo's persona is shared by every visitor, so there sign-out only drops the cookie.
     """
     if not settings.DEMO_MODE:
-        user = await user_from_session_cookie(db, session)
+        user = await user_from_session_cookie(db, session_cookie(request))
         if user is not None:
             user.revoke_sessions()
     clear_session_cookie(response)
@@ -174,10 +175,10 @@ async def google_callback(
             pending,
             request.query_params.get("code"),
             request.query_params.get("error"),
-            binding_nonce=request.cookies.get(BINDING_COOKIE),
+            binding_nonce=request.cookies.get(cookies.cookie_name(BINDING_COOKIE)),
         )
         redirect = RedirectResponse(url=target, status_code=status.HTTP_302_FOUND)
-        redirect.delete_cookie(BINDING_COOKIE, path="/")
+        cookies.delete_cookie(redirect, BINDING_COOKIE)
         return redirect
 
     oauth = oauth_client()
@@ -190,7 +191,7 @@ async def google_callback(
     try:
         token = await oauth.google.authorize_access_token(request)
     except Exception as exc:  # noqa: BLE001 — Authlib raises various subclasses
-        existing = request.cookies.get(SESSION_COOKIE)
+        existing = session_cookie(request)
         if existing and await user_from_session_cookie(db, existing) is not None:
             logger.info(
                 "Google callback failed (%s) but the request is already signed in; opening the app",

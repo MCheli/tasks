@@ -4,7 +4,8 @@
 browser here with the pending request, signed. This page names the client and the host its
 code will be sent to, and asks Approve or Deny.
 
-- GET shows the page and sets the binding cookie (a random nonce, HttpOnly, SameSite=Lax) that
+- GET shows the page and sets the binding cookie (a random nonce, HttpOnly, SameSite=Lax; named
+  __Host-tasks_mcp_authz when cookies are Secure, see core.cookies) that
   ties the rest of the flow to this browser. The form carries a token derived from the nonce.
 - POST checks the form token against the cookie (a cross-site POST carries no Lax cookie, so
   this is also the CSRF check). Deny sends the client access_denied. Approve sends the browser
@@ -25,8 +26,8 @@ from urllib.parse import urlsplit
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
-from app.config import settings
-from app.dependencies import SESSION_COOKIE, user_from_session_cookie
+from app.core import cookies
+from app.dependencies import session_cookie, user_from_session_cookie
 from app.mcp import db as mcp_db
 from app.mcp.oauth import (
     BINDING_COOKIE,
@@ -118,7 +119,7 @@ async def consent_page(request: Request) -> Response:
         return _error("This app is not registered. Start again from the app.")
 
     signed_in = ""
-    cookie = request.cookies.get(SESSION_COOKIE)
+    cookie = session_cookie(request)
     if cookie:
         async with mcp_db.session() as db:
             user = await user_from_session_cookie(db, cookie)
@@ -135,15 +136,7 @@ async def consent_page(request: Request) -> Response:
         csrf=escape(csrf_token(nonce)),
     )
     response = HTMLResponse(html, headers=NO_STORE)
-    response.set_cookie(
-        BINDING_COOKIE,
-        nonce,
-        max_age=STATE_TTL_SECONDS,
-        path="/",
-        httponly=True,
-        secure=settings.COOKIE_SECURE,
-        samesite="lax",
-    )
+    cookies.set_cookie(response, BINDING_COOKIE, nonce, max_age=STATE_TTL_SECONDS)
     return response
 
 
@@ -152,7 +145,7 @@ async def _decide(request: Request) -> Response:
     pending = decode_request(str(form.get("request") or ""))
     if pending is None or not redirect_allowed(str(pending.get("redirect_uri"))):
         return _error("This sign-in link has expired or is not valid. Start again from the app.")
-    nonce = request.cookies.get(BINDING_COOKIE)
+    nonce = request.cookies.get(cookies.cookie_name(BINDING_COOKIE))
     sent = str(form.get("csrf") or "")
     if not nonce or not hmac.compare_digest(sent, csrf_token(nonce)):
         logger.warning("MCP consent refused: form not from this browser's consent page")
