@@ -1,6 +1,6 @@
 # API Specification
 
-All endpoints are under the `/api` prefix. All requests and responses use `application/json`. Auth is via an httpOnly cookie named `session` containing a JWT.
+All endpoints are under the `/api` prefix. All requests and responses use `application/json`. Auth is via an httpOnly cookie containing a JWT, named `__Host-session` when cookies are Secure and `TASKS_COOKIE_DOMAIN` is unset (production), else `session`.
 
 Status codes:
 - `200` — OK
@@ -27,7 +27,7 @@ Log in with email and password.
 ```json
 {"user": {"id": "...", "email": "...", "display_name": null}}
 ```
-Sets `session` httpOnly cookie. `Secure` in production, `SameSite=Lax`.
+Sets the session httpOnly cookie (`__Host-session` in production, `session` over local HTTP). `Secure` in production, `Path=/`, `SameSite=Lax`.
 
 **Response 401:** `{"detail": "Invalid credentials"}`
 
