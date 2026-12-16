@@ -17,9 +17,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Jobs run on the self-hosted runners on Mark's R630 (label r630, free). A pull request
+# from a fork runs on GitHub's runners instead, so an outside contributor's code never
+# runs on the server (MCheli/.github README, "Runs, permissions and cost").
 jobs:
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork == true && 'ubuntu-latest' || 'r630' }}
     timeout-minutes: 20
     services:
       postgres:
@@ -45,7 +48,15 @@ jobs:
       # uv and pnpm installed as in ci.yml (this repo's Actions policy doesn't run
       # astral-sh/setup-uv or pnpm/action-setup).
       - name: Install uv
-        run: pipx install uv==0.13.13
+        # GitHub's runners have pipx; the self-hosted runner image doesn't, so there uv comes from
+        # its release tarball, checked against the pinned SHA-256 of 0.13.13.
+        run: |
+          if command -v pipx >/dev/null; then pipx install uv==0.13.13; exit 0; fi
+          curl -fsSLo "$RUNNER_TEMP/uv.tgz" https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz
+          echo "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9  $RUNNER_TEMP/uv.tgz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar xzf "$RUNNER_TEMP/uv.tgz" -C "$HOME/.local/bin" --strip-components=1
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
