@@ -14,9 +14,12 @@ on:
 permissions:
   contents: read
 
+# Jobs run on the self-hosted runners on Mark's R630 (label r630, free). A pull request
+# from a fork runs on GitHub's runners instead, so an outside contributor's code never
+# runs on the server (MCheli/.github README, "Runs, permissions and cost").
 jobs:
   backend:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork == true && 'ubuntu-latest' || 'r630' }}
     services:
       postgres:
         image: postgres:16.16
@@ -36,7 +39,15 @@ jobs:
       # doesn't run astral-sh/setup-uv). uv fetches the Python in backend/.python-version
       # (the image's 3.11.x).
       - name: Install uv
-        run: pipx install uv==0.13.13
+        # GitHub's runners have pipx; the self-hosted runner image doesn't, so there uv comes from
+        # its release tarball, checked against the pinned SHA-256 of 0.13.13.
+        run: |
+          if command -v pipx >/dev/null; then pipx install uv==0.13.13; exit 0; fi
+          curl -fsSLo "$RUNNER_TEMP/uv.tgz" https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz
+          echo "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9  $RUNNER_TEMP/uv.tgz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar xzf "$RUNNER_TEMP/uv.tgz" -C "$HOME/.local/bin" --strip-components=1
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Install backend deps
         working-directory: backend
         run: uv sync --frozen
@@ -58,7 +69,7 @@ jobs:
         run: uv run pytest --cov=app --cov-report=term-missing
 
   frontend:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork == true && 'ubuntu-latest' || 'r630' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Node from .nvmrc (the same 24.x as the Dockerfile's node base image). pnpm is installed
@@ -79,7 +90,7 @@ jobs:
         working-directory: frontend
 
   docker:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork == true && 'ubuntu-latest' || 'r630' }}
     needs: [backend, frontend]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
