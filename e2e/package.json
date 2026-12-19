@@ -10,7 +10,7 @@
     "install:browsers": "playwright install --with-deps chromium webkit"
   },
   "devDependencies": {
-    "@playwright/test": "^1.42.0"
+    "@playwright/test": "^1.66.0"
   },
   "packageManager": "pnpm@10.34.9",
   "engines": {
