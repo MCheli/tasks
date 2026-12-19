@@ -403,7 +403,8 @@ class TasksOAuthProvider:
         self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode
     ) -> OAuthToken:
         async with mcp_db.session() as db:
-            row = await db.get(OAuthCode, hash_token(authorization_code.code))
+            # Row lock: two concurrent exchanges of one code must not both be given tokens.
+            row = await db.get(OAuthCode, hash_token(authorization_code.code), with_for_update=True)
             if row is None or row.used_at is not None:
                 raise TokenError("invalid_grant", "authorization code already used")
             row.used_at = _now()
