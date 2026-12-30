@@ -33,7 +33,7 @@ DEFAULT_URL = "https://tasks.markcheli.com"
 DEFAULT_OP_REF = "op://Agents/Tasks API key/credential"
 AGENT_OP = os.path.expanduser("~/.local/bin/agent-op")
 AGENT_STATUSES = ("open", "in_progress", "blocked", "done")
-LIST_LIMIT = 500
+LIST_LIMIT = 500  # the most GET /api/tasks returns in one call
 USER_AGENT = "tasks-agent/1.0"
 
 
@@ -130,13 +130,24 @@ def list_tasks(client: Client, category: str, owner: str = "agent", **params) ->
         if v is None or v is False:
             continue
         query[k] = "true" if v is True else v
-    return client.request("GET", "/api/tasks", query)["tasks"]
+    tasks = client.request("GET", "/api/tasks", query)["tasks"]
+    if len(tasks) >= LIST_LIMIT:
+        # Finished items sort first, so what is cut off is the newest open work.
+        print(f"tasks-agent: only the first {LIST_LIMIT} items are shown", file=sys.stderr)
+    return tasks
+
+
+def current_cycle_tasks(client: Client, category: str) -> list[dict]:
+    """Every task of the current cycle, either owner, done ones too. Unlike GET /api/tasks this
+    has no row limit, so an item is found however many the cycle already holds."""
+    detail = client.request("GET", "/api/cycles/current", {"category": category, "owner": "all"})
+    return [t for group in detail["tasks"].values() for t in group]
 
 
 def resolve(client: Client, category: str, ref: str) -> dict:
     """The current-cycle task in this list with that #number or id (either owner)."""
     kind, value = parse_ref(ref)
-    for t in list_tasks(client, category, owner="all", include_done=True):
+    for t in current_cycle_tasks(client, category):
         if kind == "number" and str(t["display_id"]) == value:
             return t
         if kind == "uuid" and value in (t["id"], t["persistent_task_id"]):
