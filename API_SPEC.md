@@ -377,7 +377,7 @@ The app is also a remote MCP server (streamable HTTP, stateless, JSON responses)
 
 ## Command-line helper (`scripts/tasks-agent`)
 
-For agents with a shell but no MCP connector (Claude Code sessions on the Mac mini, scripts). One Python 3 file, standard library only; installed on the Mac mini as `~/.local/bin/tasks-agent`. It talks to the REST API above with `X-API-Key`: the key comes from `TASKS_API_KEY`, else `agent-op read "$TASKS_API_KEY_OP_REF"` (default `op://Agents/Tasks API key/credential`); `TASKS_URL` overrides `https://tasks.markcheli.com`. It never prints the key; a 401 prints `auth failed`.
+For agents with a shell but no MCP connector (Claude Code sessions on the Mac mini, scripts). One Python 3 file, standard library only; installed on the Mac mini as `~/.local/bin/tasks-agent`. It talks to the REST API above with `X-API-Key`: the key comes from `TASKS_API_KEY`, else `agent-op read "$TASKS_API_KEY_OP_REF"` (default `op://Agents/Tasks API key/credential`); `TASKS_URL` overrides `https://tasks.markcheli.com`. It never prints the key; a 401 prints `auth failed`. The Mac mini's checkout (`~/repos/tasks`) is fast-forwarded to `main` every 5 minutes by mac-mini-collector's auto-update, so a merged change here goes live there by itself.
 
 Defaults are `--list personal` and the agent list. A task is `#123`, `123` or a UUID, looked up among all of the current cycle's items of the chosen list (`GET /api/cycles/current`, which has no row limit). `list` shows at most 500 items and says on stderr when it was cut off.
 
