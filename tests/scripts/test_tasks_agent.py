@@ -42,7 +42,7 @@ def task(n=7, **kw):
 
 
 class FakeClient:
-    """Records calls; answers from a list of tasks."""
+    """Records calls; answers from a list of tasks, with the API's order and row limit."""
 
     def __init__(self, tasks=None):
         self.tasks = tasks or []
@@ -55,7 +55,15 @@ class FakeClient:
             q = (params or {}).get("q")
             if q:
                 rows = [t for t in rows if q.lower() in (t["title"] + (t["link"] or "")).lower()]
-            return {"tasks": rows}
+            if not (params or {}).get("include_done"):
+                rows = [t for t in rows if t["status"] == "open"]
+            rows = sorted(rows, key=lambda t: t["status"])  # canceled, completed, open
+            return {"tasks": rows[: min((params or {}).get("limit", 100), 500)]}
+        if method == "GET" and path == "/api/cycles/current":
+            groups = {"open": [], "completed": [], "canceled": []}
+            for t in self.tasks:
+                groups[t["status"]].append(t)
+            return {"cycle": {}, "tasks": groups, "summary": {}}
         if method == "GET":
             return {"task": self.tasks[0], "lineage": [], "notes_log": []}
         if method == "POST" and path == "/api/tasks":
@@ -94,10 +102,8 @@ class ResolveTests(unittest.TestCase):
         c = FakeClient([task(n=5), task(n=7, id="x")])
         self.assertEqual(ta.resolve(c, "personal", "#7")["id"], "x")
         _, path, params, _ = c.calls[0]
-        self.assertEqual(path, "/api/tasks")
-        self.assertEqual(params["category"], "personal")
-        self.assertEqual(params["owner"], "all")
-        self.assertEqual(params["include_done"], "true")
+        self.assertEqual(path, "/api/cycles/current")
+        self.assertEqual(params, {"category": "personal", "owner": "all"})
 
     def test_by_uuid_or_persistent_id(self):
         c = FakeClient([task()])
@@ -107,6 +113,50 @@ class ResolveTests(unittest.TestCase):
     def test_not_found(self):
         with self.assertRaises(ta.CliError):
             ta.resolve(FakeClient([task(n=1)]), "personal", "2")
+
+
+class BigCycleTests(unittest.TestCase):
+    """A cycle with more items than GET /api/tasks returns: the newest open one must be found."""
+
+    NEW = "33333333-3333-3333-3333-333333333333"
+
+    def setUp(self):
+        done = [
+            task(n=n, id=f"done-{n}", persistent_task_id=f"p-{n}", title=f"Old {n}", link=None,
+                 status="completed", agent_status="done")
+            for n in range(1, 602)
+        ]
+        self.client = FakeClient([*done, task(n=632, id=self.NEW, title="Blocked session: x")])
+
+    def test_resolve_by_number_and_id(self):
+        self.assertEqual(ta.resolve(self.client, "personal", "632")["id"], self.NEW)
+        self.assertEqual(ta.resolve(self.client, "personal", self.NEW)["display_id"], 632)
+        self.assertEqual(ta.resolve(self.client, "personal", "#601")["id"], "done-601")
+
+    def test_commands_reach_the_newest_item(self):
+        for argv in (
+            ["get", "632"],
+            ["update", "632", "--status", "blocked"],
+            ["note", "632", "hello"],
+            ["done", "632", "--note", "fixed"],
+        ):
+            with self.subTest(argv=argv):
+                code, _, err = run(argv, self.client)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn(f"/api/tasks/{self.NEW}", self.client.calls[-1][1])
+
+    def test_find_and_if_missing_still_see_the_open_item(self):
+        _, out, err = run(["find", "blocked session"], self.client)
+        self.assertTrue(out.startswith("#632 "))
+        self.assertEqual(err, "")
+        _, out, _ = run(["create", "Blocked session: x", "--source", "s", "--if-missing"], self.client)
+        self.assertTrue(out.startswith("exists: #632"))
+
+    def test_a_cut_off_list_says_so(self):
+        code, out, err = run(["list", "--include-done"], self.client)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 500)
+        self.assertIn("only the first 500 items", err)
 
 
 class ParserTests(unittest.TestCase):
